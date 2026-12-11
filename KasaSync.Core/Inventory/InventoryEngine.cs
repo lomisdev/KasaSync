@@ -9,33 +9,26 @@ namespace KasaSync.Core.Inventory;
 
 public sealed class InventoryEngine : IDisposable
 {
-    private const uint FileMagic = 0x4B53494E;
-    private const uint FileVersion = 3;
-    private const uint PreviousDynamicFileVersion = 2;
-    private const int HeaderSize = 12;
+    // Big-endian bytes are ASCII "KIN" followed by format version 0x02.
+    private const uint FileMagicVersion = 0x4B494E02;
+    private const int HeaderSize = 8;
     private const int NameCapacity = 128;
     private const int CategoryCapacity = 64;
     private const int NameOffset = 48;
     private const int CategoryOffset = NameOffset + NameCapacity;
     private const int RecordSize = CategoryOffset + CategoryCapacity;
-    private const int PreviousDynamicRecordSize = 232;
-    private const int LegacyHeaderSize = 8;
-    private const int LegacyRecordSize = 16;
-    private const int LegacyBranchThreeRecordSize = 4;
     public const int MaximumProductCount = 512;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly int LegacyInventoryLength =
-        LegacyHeaderSize + ProductCatalog.Products.Count * LegacyRecordSize +
-        ProductCatalog.Products.Count * LegacyBranchThreeRecordSize;
 
     private readonly string _path;
     private readonly object _gate = new();
+    private readonly List<string> _pendingTelemetry = [];
     private MemoryMappedFile _mapping;
     private MemoryMappedViewAccessor _view;
     private SafeFileHandle _flushHandle;
     private readonly List<ProductDefinition> _products;
     private readonly Dictionary<uint, int> _productIndexes;
-    private bool _legacyLayout;
+    private Action<string>? _telemetry;
     private bool _disposed;
 
     public InventoryEngine(string path, IEnumerable<ProductDefinition>? catalogProducts = null)
@@ -44,8 +37,17 @@ public sealed class InventoryEngine : IDisposable
         _path = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
 
-        var existingRecords = ReadMappedProducts(_path);
-        var legacyStocks = existingRecords is null ? ReadLegacyStocks(_path) : null;
+        List<InventoryRecord>? existingRecords;
+        try
+        {
+            existingRecords = ReadMappedProducts(_path);
+        }
+        catch (InvalidDataException)
+        {
+            existingRecords = null;
+            Log("Legacy/incompatible inventory file detected; reinitializing memory-mapped store");
+        }
+
         var productsBySku = ProductCatalog.Products.ToDictionary(product => product.SkuId);
         if (catalogProducts is not null)
         {
@@ -64,13 +66,12 @@ public sealed class InventoryEngine : IDisposable
         _productIndexes = _products.Select((product, index) => (product.SkuId, index))
             .ToDictionary(item => item.SkuId, item => item.index);
 
-        _legacyLayout = existingRecords is null &&
-                        _products.Count == ProductCatalog.Products.Count &&
-                        _products.SequenceEqual(ProductCatalog.Products);
-        var capacity = _legacyLayout
-            ? LegacyInventoryLength
-            : HeaderSize + (long)MaximumProductCount * RecordSize;
-        using (var file = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
+        var capacity = HeaderSize + (long)MaximumProductCount * RecordSize;
+        using (var file = new FileStream(
+                   _path,
+                   existingRecords is null && File.Exists(_path) ? FileMode.Create : FileMode.OpenOrCreate,
+                   FileAccess.ReadWrite,
+                   FileShare.ReadWrite))
         {
             if (file.Length != capacity)
                 file.SetLength(capacity);
@@ -88,14 +89,12 @@ public sealed class InventoryEngine : IDisposable
             var product = _products[index];
             var current = currentBySku.TryGetValue(product.SkuId, out var existing)
                 ? existing
-                : legacyStocks?.GetValueOrDefault(product.SkuId) is { } legacy
-                    ? new InventoryRecord(product, legacy.BranchOne, legacy.BranchTwo, legacy.BranchThree, legacy.HqReserve)
-                    : new InventoryRecord(
-                        product,
-                        product.BranchOneAllocation,
-                        product.BranchTwoAllocation,
-                        product.BranchThreeAllocation,
-                        product.HqReserve);
+                : new InventoryRecord(
+                    product,
+                    product.BranchOneAllocation,
+                    product.BranchTwoAllocation,
+                    product.BranchThreeAllocation,
+                    product.HqReserve);
             WriteProduct(
                 index,
                 product,
@@ -109,7 +108,29 @@ public sealed class InventoryEngine : IDisposable
     }
 
     public DateTimeOffset LastFlushUtc { get; private set; }
-    public event Action<string>? Telemetry;
+
+    public event Action<string>? Telemetry
+    {
+        add
+        {
+            if (value is null)
+                return;
+            string[] pending;
+            lock (_gate)
+            {
+                _telemetry += value;
+                pending = _pendingTelemetry.ToArray();
+                _pendingTelemetry.Clear();
+            }
+            foreach (var message in pending)
+                value(message);
+        }
+        remove
+        {
+            lock (_gate)
+                _telemetry -= value;
+        }
+    }
 
     public IReadOnlyList<StockLevel> ReadAll()
     {
@@ -162,37 +183,17 @@ public sealed class InventoryEngine : IDisposable
             if (_products.Count >= MaximumProductCount)
                 throw new InvalidOperationException($"The inventory catalog is limited to {MaximumProductCount} SKUs.");
 
-            var currentStocks = _products.Select((existingProduct, existingIndex) =>
-                new StockLevel(
-                    existingProduct,
-                    ReadInt32(BranchStockOffset(existingIndex, 1)),
-                    ReadInt32(BranchStockOffset(existingIndex, 2)),
-                    ReadInt32(BranchStockOffset(existingIndex, 3)),
-                    ReadInt32(ReserveStockOffset(existingIndex)))).ToList();
             var index = _products.Count;
             _products.Add(product);
             _productIndexes.Add(product.SkuId, index);
-            if (_legacyLayout)
-            {
-                currentStocks.Add(new StockLevel(
-                    product,
-                    product.BranchOneAllocation,
-                    product.BranchTwoAllocation,
-                    product.BranchThreeAllocation,
-                    product.HqReserve));
-                PromoteToDynamicLayout(currentStocks);
-            }
-            else
-            {
-                WriteProduct(
-                    index, product,
-                    product.BranchOneAllocation,
-                    product.BranchTwoAllocation,
-                    product.BranchThreeAllocation,
-                    product.HqReserve);
-                WriteHeader();
-                FlushMapping();
-            }
+            WriteProduct(
+                index, product,
+                product.BranchOneAllocation,
+                product.BranchTwoAllocation,
+                product.BranchThreeAllocation,
+                product.HqReserve);
+            WriteHeader();
+            FlushMapping();
             Log($"SKU {product.SkuId} catalog and initial stock written to mmap; durable map flush completed.");
         }
     }
@@ -320,12 +321,6 @@ public sealed class InventoryEngine : IDisposable
         int branchThree,
         int reserve)
     {
-        if (_legacyLayout)
-        {
-            WriteLegacyProduct(index, product, branchOne, branchTwo, branchThree, reserve);
-            return;
-        }
-
         var offset = Offset(index);
         var name = StrictUtf8.GetBytes(product.Name);
         var category = StrictUtf8.GetBytes(product.Category);
@@ -346,52 +341,6 @@ public sealed class InventoryEngine : IDisposable
         WriteUInt16(offset + 46, checked((ushort)category.Length));
         _view.WriteArray(offset + NameOffset, name, 0, name.Length);
         _view.WriteArray(offset + CategoryOffset, category, 0, category.Length);
-    }
-
-    private void WriteLegacyProduct(
-        int index,
-        ProductDefinition product,
-        int branchOne,
-        int branchTwo,
-        int branchThree,
-        int reserve)
-    {
-        var offset = LegacyHeaderSize + (long)index * LegacyRecordSize;
-        WriteUInt32(offset, product.SkuId);
-        WriteInt32(offset + 4, branchOne);
-        WriteInt32(offset + 8, branchTwo);
-        WriteInt32(offset + 12, reserve);
-        WriteInt32(LegacyBranchThreeOffset(index), branchThree);
-    }
-
-    private void PromoteToDynamicLayout(IReadOnlyList<StockLevel> currentStocks)
-    {
-        _view.Flush();
-        _view.Dispose();
-        _mapping.Dispose();
-        _flushHandle.Dispose();
-        var capacity = HeaderSize + (long)MaximumProductCount * RecordSize;
-        using (var file = new FileStream(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
-            file.SetLength(capacity);
-
-        _mapping = MemoryMappedFile.CreateFromFile(
-            _path, FileMode.Open, null, capacity, MemoryMappedFileAccess.ReadWrite);
-        _view = _mapping.CreateViewAccessor(0, capacity, MemoryMappedFileAccess.ReadWrite);
-        _flushHandle = File.OpenHandle(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
-        _legacyLayout = false;
-        for (var index = 0; index < _products.Count; index++)
-        {
-            var stock = currentStocks[index];
-            WriteProduct(
-                index,
-                _products[index],
-                stock.BranchOne,
-                stock.BranchTwo,
-                stock.BranchThree,
-                stock.HqReserve);
-        }
-        WriteHeader();
-        FlushMapping();
     }
 
     private static void AddCatalogProduct(IDictionary<uint, ProductDefinition> products, ProductDefinition product)
@@ -425,36 +374,30 @@ public sealed class InventoryEngine : IDisposable
             return null;
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         if (file.Length < HeaderSize)
-            return null;
+            throw new InvalidDataException("Memory-mapped inventory header is missing or truncated.");
         Span<byte> header = stackalloc byte[HeaderSize];
-        if (!ReadExact(file, header) || BinaryPrimitives.ReadUInt32BigEndian(header[..4]) != FileMagic)
-            return null;
+        if (!ReadExact(file, header) ||
+            BinaryPrimitives.ReadUInt32BigEndian(header[..4]) != FileMagicVersion)
+            throw new InvalidDataException("Memory-mapped inventory magic or format version is invalid.");
 
-        var version = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(4, 4));
-        var recordSize = version switch
-        {
-            PreviousDynamicFileVersion => PreviousDynamicRecordSize,
-            FileVersion => RecordSize,
-            _ => 0
-        };
-        if (recordSize == 0)
-            return null;
-
-        var count = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(8, 4));
-        if (count > MaximumProductCount || file.Length < HeaderSize + (long)count * recordSize)
+        var count = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(4, 4));
+        var expectedLength = HeaderSize + (long)MaximumProductCount * RecordSize;
+        if (count is 0 or > MaximumProductCount || file.Length != expectedLength)
             throw new InvalidDataException("Memory-mapped inventory catalog header is invalid.");
 
         var records = new List<InventoryRecord>(checked((int)count));
-        var bytes = new byte[recordSize];
+        var bytes = new byte[RecordSize];
+        var seenSkus = new HashSet<uint>();
         for (var index = 0; index < count; index++)
         {
             if (!ReadExact(file, bytes))
                 throw new InvalidDataException("Memory-mapped inventory product record is truncated.");
             try
             {
-                records.Add(version == PreviousDynamicFileVersion
-                    ? ReadPreviousDynamicRecord(bytes)
-                    : ReadCurrentRecord(bytes));
+                var record = ReadCurrentRecord(bytes);
+                if (!seenSkus.Add(record.Product.SkuId))
+                    throw new InvalidDataException($"Memory-mapped inventory contains duplicate SKU {record.Product.SkuId}.");
+                records.Add(record);
             }
             catch (DecoderFallbackException exception)
             {
@@ -479,7 +422,14 @@ public sealed class InventoryEngine : IDisposable
             BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(20, 4)),
             BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(24, 4)),
             StrictUtf8.GetString(bytes.Slice(CategoryOffset, categoryLength)));
-        ValidateProduct(product);
+        try
+        {
+            ValidateProduct(product);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidDataException("Memory-mapped product fields are invalid.", exception);
+        }
         var branchOne = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(28, 4));
         var branchTwo = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(32, 4));
         var branchThree = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(36, 4));
@@ -488,88 +438,10 @@ public sealed class InventoryEngine : IDisposable
         return new InventoryRecord(product, branchOne, branchTwo, branchThree, reserve);
     }
 
-    private static InventoryRecord ReadPreviousDynamicRecord(ReadOnlySpan<byte> bytes)
-    {
-        var nameLength = BinaryPrimitives.ReadUInt16BigEndian(bytes.Slice(36, 2));
-        var categoryLength = BinaryPrimitives.ReadUInt16BigEndian(bytes.Slice(38, 2));
-        if (nameLength > NameCapacity || categoryLength > CategoryCapacity)
-            throw new InvalidDataException("Memory-mapped product name or category length is invalid.");
-        var product = new ProductDefinition(
-            BinaryPrimitives.ReadUInt32BigEndian(bytes[..4]),
-            StrictUtf8.GetString(bytes.Slice(40, nameLength)),
-            BinaryPrimitives.ReadInt64BigEndian(bytes.Slice(4, 8)),
-            BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(12, 4)),
-            BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(16, 4)),
-            0,
-            BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(20, 4)),
-            StrictUtf8.GetString(bytes.Slice(168, categoryLength)));
-        ValidateProduct(product);
-        var branchOne = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(24, 4));
-        var branchTwo = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(28, 4));
-        var reserve = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(32, 4));
-        ValidateStock(branchOne, branchTwo, 0, reserve);
-        return new InventoryRecord(product, branchOne, branchTwo, 0, reserve);
-    }
-
-    private static Dictionary<uint, StockLevel>? ReadLegacyStocks(string path)
-    {
-        if (!File.Exists(path))
-            return null;
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        var recordsEnd = LegacyHeaderSize + (long)ProductCatalog.Products.Count * LegacyRecordSize;
-        var legacyLength = recordsEnd;
-        var branchThreeLength = recordsEnd + (long)ProductCatalog.Products.Count * LegacyBranchThreeRecordSize;
-        if (file.Length != legacyLength && file.Length != branchThreeLength)
-            return null;
-        Span<byte> header = stackalloc byte[LegacyHeaderSize];
-        if (!ReadExact(file, header) ||
-            BinaryPrimitives.ReadUInt32BigEndian(header[..4]) != FileMagic ||
-            BinaryPrimitives.ReadUInt32BigEndian(header.Slice(4, 4)) != ProductCatalog.Products.Count)
-            return null;
-        var hasBranchThree = file.Length == branchThreeLength;
-        var stocks = new Dictionary<uint, StockLevel>();
-        Span<byte> bytes = stackalloc byte[LegacyRecordSize];
-        Span<byte> branchThreeBytes = stackalloc byte[LegacyBranchThreeRecordSize];
-        for (var index = 0; index < ProductCatalog.Products.Count; index++)
-        {
-            if (!ReadExact(file, bytes))
-                return null;
-            var product = ProductCatalog.Products[index];
-            if (BinaryPrimitives.ReadUInt32BigEndian(bytes[..4]) != product.SkuId)
-                return null;
-            var branchOne = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(4, 4));
-            var branchTwo = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(8, 4));
-            var reserve = BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(12, 4));
-            var branchThree = 0;
-            if (branchOne < 0 || branchTwo < 0 || reserve < 0)
-                return null;
-            if (hasBranchThree)
-            {
-                // The appended branch-three array follows all base records.
-                var branchThreeOffset = recordsEnd + (long)index * LegacyBranchThreeRecordSize;
-                if (!ReadExactAt(file, branchThreeBytes, branchThreeOffset))
-                    return null;
-                branchThree = BinaryPrimitives.ReadInt32BigEndian(branchThreeBytes);
-                if (branchThree < 0)
-                    return null;
-            }
-            stocks.Add(product.SkuId, new StockLevel(product, branchOne, branchTwo, branchThree, reserve));
-        }
-        return stocks;
-    }
-
     private void WriteHeader()
     {
-        if (_legacyLayout)
-        {
-            WriteUInt32(0, FileMagic);
-            WriteUInt32(4, checked((uint)_products.Count));
-            return;
-        }
-
-        WriteUInt32(0, FileMagic);
-        WriteUInt32(4, FileVersion);
-        WriteUInt32(8, checked((uint)_products.Count));
+        WriteUInt32(0, FileMagicVersion);
+        WriteUInt32(4, checked((uint)_products.Count));
     }
 
     private void FlushMapping()
@@ -600,7 +472,7 @@ public sealed class InventoryEngine : IDisposable
         }
         LastFlushUtc = DateTimeOffset.UtcNow;
         var flushOperation = OperatingSystem.IsWindows() ? "FlushToDisk()" : "msync(MS_SYNC)";
-        Telemetry?.Invoke($"MemoryMappedViewAccessor.Flush() + {flushOperation} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms.");
+        Log($"MemoryMappedViewAccessor.Flush() + {flushOperation} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms.");
     }
 
     private static void ValidateStock(int branchOne, int branchTwo, int branchThree, int reserve)
@@ -615,19 +487,6 @@ public sealed class InventoryEngine : IDisposable
         while (bytesRead < destination.Length)
         {
             var read = stream.Read(destination[bytesRead..]);
-            if (read == 0)
-                return false;
-            bytesRead += read;
-        }
-        return true;
-    }
-
-    private static bool ReadExactAt(FileStream stream, Span<byte> destination, long offset)
-    {
-        var bytesRead = 0;
-        while (bytesRead < destination.Length)
-        {
-            var read = RandomAccess.Read(stream.SafeFileHandle, destination[bytesRead..], offset + bytesRead);
             if (read == 0)
                 return false;
             bytesRead += read;
@@ -678,18 +537,6 @@ public sealed class InventoryEngine : IDisposable
 
     private long BranchStockOffset(int index, uint branchId)
     {
-        if (_legacyLayout)
-        {
-            var legacyRecordOffset = LegacyHeaderSize + (long)index * LegacyRecordSize;
-            return branchId switch
-            {
-                1 => legacyRecordOffset + 4,
-                2 => legacyRecordOffset + 8,
-                3 => LegacyBranchThreeOffset(index),
-                _ => throw new ArgumentOutOfRangeException(nameof(branchId), "Branch ID must be between 1 and 3.")
-            };
-        }
-
         var offset = Offset(index);
         return branchId switch
         {
@@ -700,21 +547,27 @@ public sealed class InventoryEngine : IDisposable
         };
     }
 
-    private long ReserveStockOffset(int index) =>
-        _legacyLayout
-            ? LegacyHeaderSize + (long)index * LegacyRecordSize + 12
-            : Offset(index) + 40;
-
-    private static long LegacyBranchThreeOffset(int index) =>
-        LegacyHeaderSize + (long)ProductCatalog.Products.Count * LegacyRecordSize +
-        (long)index * LegacyBranchThreeRecordSize;
+    private long ReserveStockOffset(int index) => Offset(index) + 40;
 
     private int IndexForSku(uint skuId) =>
         _productIndexes.TryGetValue(skuId, out var index)
             ? index
             : throw new KeyNotFoundException($"Unknown SKU {skuId}.");
 
-    private void Log(string message) => Telemetry?.Invoke(message);
+    private void Log(string message)
+    {
+        Action<string>? telemetry;
+        lock (_gate)
+        {
+            telemetry = _telemetry;
+            if (telemetry is null)
+            {
+                _pendingTelemetry.Add(message);
+                return;
+            }
+        }
+        telemetry(message);
+    }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 

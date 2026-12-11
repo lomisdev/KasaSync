@@ -15,13 +15,14 @@ internal static class Program
     {
         try
         {
-            await RunAsync("Branch 3 inventory migration and allocation", TestInventoryMigrationAsync);
+            await RunAsync("Legacy inventory reinitialization and Branch 3 allocation", TestInventoryMigrationAsync);
             await RunAsync("Branch 3 WAL recovery", TestWalRecoveryAsync);
             await RunAsync("Branch 3 stock snapshot", TestStockSnapshotAsync);
             await RunAsync("Branch 3 POS configuration and local IPC", TestBranchAgentIpcAsync);
             await RunAsync("Dynamic catalog promotion and recovery", TestDynamicCatalogAsync);
             await RunAsync("Branch 3 message routing", TestBranchThreeMessagingAsync);
-            Console.WriteLine("Success: 6 checks passed.");
+            await RunAsync("Malformed inventory reinitialization", TestMalformedInventoryAsync);
+            Console.WriteLine("Success: 7 checks passed.");
             return 0;
         }
         catch (Exception exception)
@@ -44,26 +45,39 @@ internal static class Program
         {
             var inventoryPath = Path.Combine(directory, "inventory.dat");
             WriteLegacyInventory(inventoryPath);
-            var legacyLength = 8 + ProductCatalog.Products.Count * 16L;
+            var telemetry = new List<string>();
             using (var inventory = new InventoryEngine(inventoryPath))
             {
+                inventory.Telemetry += telemetry.Add;
                 var firstProduct = inventory.ReadAll().Single(level => level.Product.SkuId == 1);
-                Equal(28, firstProduct.BranchOne);
-                Equal(22, firstProduct.BranchTwo);
+                Equal(30, firstProduct.BranchOne);
+                Equal(25, firstProduct.BranchTwo);
                 Equal(0, firstProduct.BranchThree);
                 Equal(100, firstProduct.HqReserve);
-                Equal(legacyLength + ProductCatalog.Products.Count * 4L, new FileInfo(inventoryPath).Length);
+                Equal(8L + InventoryEngine.MaximumProductCount * 240L, new FileInfo(inventoryPath).Length);
+                using (var file = File.OpenRead(inventoryPath))
+                {
+                    Span<byte> header = stackalloc byte[4];
+                    Equal(4, file.Read(header));
+                    Equal(0x4B494E02U, BinaryPrimitives.ReadUInt32BigEndian(header));
+                }
                 inventory.Replenish(1, 3, 5);
                 Equal(5, inventory.GetBranchStock(1, 3));
                 Equal(95, inventory.ReadAll().Single(level => level.Product.SkuId == 1).HqReserve);
                 if (!inventory.TryAdjustBranchStock(1, 3, -2))
                     throw new InvalidOperationException("Branch 3 stock adjustment failed.");
                 Equal(3, inventory.GetBranchStock(1, 3));
+                if (!telemetry.Any(message => message.Contains(
+                        "Legacy/incompatible inventory file detected; reinitializing memory-mapped store",
+                        StringComparison.Ordinal)))
+                    throw new InvalidOperationException("Expected telemetry to report legacy inventory reinitialization.");
+                if (!telemetry.Any(message => message.Contains("msync(MS_SYNC)", StringComparison.Ordinal)))
+                    throw new InvalidOperationException("Expected inventory initialization to durably flush with msync.");
             }
             using var recoveredInventory = new InventoryEngine(inventoryPath);
             var recovered = recoveredInventory.ReadAll().Single(level => level.Product.SkuId == 1);
-            Equal(28, recovered.BranchOne);
-            Equal(22, recovered.BranchTwo);
+            Equal(30, recovered.BranchOne);
+            Equal(25, recovered.BranchTwo);
             Equal(3, recovered.BranchThree);
             Equal(95, recovered.HqReserve);
             return Task.CompletedTask;
@@ -163,6 +177,41 @@ internal static class Program
         Equal(3U, decodedMessage.BranchId);
         Equal(message.Body, decodedMessage.Body);
         return Task.CompletedTask;
+    }
+
+    private static Task TestMalformedInventoryAsync()
+    {
+        var directory = CreateTestDirectory();
+        try
+        {
+            var inventoryPath = Path.Combine(directory, "inventory.dat");
+            using (new InventoryEngine(inventoryPath))
+            {
+            }
+
+            using (var file = new FileStream(inventoryPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            {
+                Span<byte> invalidStock = stackalloc byte[4];
+                BinaryPrimitives.WriteInt32BigEndian(invalidStock, -1);
+                file.Position = 8 + 28;
+                file.Write(invalidStock);
+                file.Flush(true);
+            }
+
+            var telemetry = new List<string>();
+            using var recoveredInventory = new InventoryEngine(inventoryPath);
+            recoveredInventory.Telemetry += telemetry.Add;
+            Equal(30, recoveredInventory.GetBranchStock(1, 1));
+            if (!telemetry.Any(message => message.Contains(
+                    "Legacy/incompatible inventory file detected; reinitializing memory-mapped store",
+                    StringComparison.Ordinal)))
+                throw new InvalidOperationException("Expected malformed inventory recovery telemetry.");
+            return Task.CompletedTask;
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
     }
 
     private static async Task TestBranchAgentIpcAsync()
