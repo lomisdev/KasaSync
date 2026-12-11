@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="using:KasaSync.HqApp.Views"
         xmlns:inventory="using:KasaSync.Core.Inventory"
+        xmlns:protocol="using:KasaSync.Core.Protocol"
         x:Class="KasaSync.HqApp.Views.MainWindow"
         x:DataType="views:MainWindow"
         Title="KasaSync HQ"
@@ -37,7 +38,7 @@
     </Style>
   </Window.Styles>
 
-  <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12" Margin="16">
+  <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12" Margin="16">
     <Border Grid.Row="0" Classes="surface" Padding="14,10">
       <Grid ColumnDefinitions="Auto,*" ColumnSpacing="18">
         <StackPanel Spacing="2" VerticalAlignment="Center">
@@ -76,7 +77,19 @@
       </Grid>
     </Border>
 
-    <Grid Grid.Row="1" ColumnDefinitions="1.2*,1*" ColumnSpacing="12">
+    <Border x:Name="_branchMessageBanner" Grid.Row="1" IsVisible="False"
+            Background="#082F49" BorderBrush="#0284C7" BorderThickness="1"
+            CornerRadius="8" Padding="10,8">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+        <TextBlock x:Name="_branchMessageBannerText" Text="New branch message received"
+                   Foreground="#E0F2FE" VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis" />
+        <Button x:Name="_dismissBranchMessageBanner" Grid.Column="1" Content="Dismiss"
+                Padding="8,4" />
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="2" ColumnDefinitions="1.2*,1*" ColumnSpacing="12">
       <Grid Grid.Column="0" RowDefinitions="125,*" RowSpacing="12">
         <Border Grid.Row="0" Classes="surface" Padding="12">
           <Grid RowDefinitions="Auto,Auto,*" RowSpacing="5">
@@ -85,11 +98,12 @@
               <TextBlock Grid.Column="1" Text="LIVE SOCKETS" Classes="eyebrow"
                          Foreground="#10B981" />
             </Grid>
-            <Grid Grid.Row="1" ColumnDefinitions="14,105,*,130,105" ColumnSpacing="8">
+            <Grid Grid.Row="1" ColumnDefinitions="14,92,*,110,90,90" ColumnSpacing="8">
               <TextBlock Grid.Column="1" Text="BRANCH" Classes="eyebrow" FontSize="9" />
               <TextBlock Grid.Column="2" Text="REMOTE IP:PORT" Classes="eyebrow" FontSize="9" />
               <TextBlock Grid.Column="3" Text="HEARTBEAT" Classes="eyebrow" FontSize="9" />
               <TextBlock Grid.Column="4" Text="ACK SEQUENCE" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="5" Text="MEMO ID" Classes="eyebrow" FontSize="9" />
             </Grid>
             <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Auto">
@@ -128,66 +142,262 @@
         </Border>
       </Grid>
 
-      <Border Grid.Column="1" Classes="surface" Padding="14">
-        <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock Text="MULTI-BRANCH STOCK ALLOCATION" Classes="eyebrow" />
-              <TextBlock x:Name="_mmapStatus" Text="Memory-mapped inventory · not yet flushed"
-                         Classes="muted" />
-            </StackPanel>
-            <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
-                    BorderThickness="1" CornerRadius="12" Padding="10,5"
-                    VerticalAlignment="Center">
-              <TextBlock Text="6 SKUs" Classes="eyebrow" />
-            </Border>
-          </Grid>
-          <Border Grid.Row="1" Background="#0F172A" CornerRadius="6" Padding="10,7">
-            <Grid ColumnDefinitions="*,76,76,80" ColumnSpacing="6">
-              <TextBlock Text="PRODUCT / SKU" Classes="eyebrow" FontSize="9" />
-              <TextBlock Grid.Column="1" Text="BRANCH 1" Classes="eyebrow" FontSize="9" />
-              <TextBlock Grid.Column="2" Text="BRANCH 2" Classes="eyebrow" FontSize="9" />
-              <TextBlock Grid.Column="3" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" />
+      <TabControl Grid.Column="1">
+        <TabItem Header="Stock Allocation">
+          <Border Classes="surface" Padding="14">
+            <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="MULTI-BRANCH STOCK ALLOCATION" Classes="eyebrow" />
+                  <TextBlock x:Name="_mmapStatus" Text="Memory-mapped inventory · not yet flushed"
+                             Classes="muted" />
+                </StackPanel>
+                <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
+                        BorderThickness="1" CornerRadius="12" Padding="10,5"
+                        VerticalAlignment="Center">
+                  <TextBlock x:Name="_skuCount" Text="6 SKUs" Classes="eyebrow" />
+                </Border>
+              </Grid>
+              <Border Grid.Row="1" Background="#0F172A" CornerRadius="6" Padding="10,7">
+                <Grid ColumnDefinitions="*,76,76,80" ColumnSpacing="6">
+                  <TextBlock Text="PRODUCT / SKU" Classes="eyebrow" FontSize="9" />
+                  <TextBlock Grid.Column="1" Text="BRANCH 1" Classes="eyebrow" FontSize="9" />
+                  <TextBlock Grid.Column="2" Text="BRANCH 2" Classes="eyebrow" FontSize="9" />
+                  <TextBlock Grid.Column="3" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" />
+                </Grid>
+              </Border>
+              <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="_inventory" Spacing="2" />
+              </ScrollViewer>
+              <Border Grid.Row="3" Background="#0F172A" BorderBrush="#1F2937"
+                      BorderThickness="1" CornerRadius="8" Padding="10">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="STOCK REPLENISHMENT" Classes="eyebrow" />
+                  <WrapPanel Orientation="Horizontal">
+                    <StackPanel Spacing="3" Margin="0,0,8,4">
+                      <TextBlock Text="SKU" Classes="eyebrow" />
+                      <ComboBox x:Name="_skuSelector" Width="190">
+                        <ComboBox.ItemTemplate>
+                          <DataTemplate x:DataType="inventory:ProductDefinition">
+                            <TextBlock Text="{Binding Name}" FontSize="11" />
+                          </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                      </ComboBox>
+                    </StackPanel>
+                    <StackPanel Spacing="3" Margin="0,0,8,4">
+                      <TextBlock Text="BRANCH" Classes="eyebrow" />
+                      <ComboBox x:Name="_branchSelector" Width="118" SelectedIndex="0">
+                        <ComboBoxItem Content="Branch 1" />
+                        <ComboBoxItem Content="Branch 2" />
+                      </ComboBox>
+                    </StackPanel>
+                    <StackPanel Spacing="3" Margin="0,0,8,4">
+                      <TextBlock Text="QUANTITY" Classes="eyebrow" />
+                      <TextBox x:Name="_quantity" Text="10" Width="78" />
+                    </StackPanel>
+                    <Button x:Name="_replenishButton" Classes="primary allocate"
+                            Content="Allocate Stock" VerticalAlignment="Bottom"
+                            Margin="0,0,0,4" />
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
             </Grid>
           </Border>
-          <StackPanel Grid.Row="2" x:Name="_inventory" Spacing="2" />
-          <Border Grid.Row="3" Background="#0F172A" BorderBrush="#1F2937"
-                  BorderThickness="1" CornerRadius="8" Padding="10">
-            <StackPanel Spacing="6">
-              <TextBlock Text="STOCK REPLENISHMENT" Classes="eyebrow" />
-              <WrapPanel Orientation="Horizontal">
-                <StackPanel Spacing="3" Margin="0,0,8,4">
-                  <TextBlock Text="SKU" Classes="eyebrow" />
-                  <ComboBox x:Name="_skuSelector" Width="190">
-                    <ComboBox.ItemTemplate>
-                      <DataTemplate x:DataType="inventory:ProductDefinition">
-                        <TextBlock Text="{Binding Name}" FontSize="11" />
-                      </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                  </ComboBox>
+        </TabItem>
+
+        <TabItem Header="Catalog &amp; Reserve">
+          <Border Classes="surface" Padding="14">
+            <StackPanel Spacing="12">
+              <Border Classes="surface" Padding="12">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="ADD NEW PRODUCT / SKU" Classes="eyebrow" />
+                  <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                    <TextBox x:Name="_newProductName" Watermark="Product name" />
+                    <TextBox x:Name="_newProductCategory" Grid.Column="1" Watermark="Category" />
+                  </Grid>
+                  <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                    <TextBox x:Name="_newProductPrice" Watermark="Unit price (KES)" />
+                    <TextBox x:Name="_newProductBranchOne" Grid.Column="1" Text="0"
+                             Watermark="Branch 1 stock" />
+                    <TextBox x:Name="_newProductBranchTwo" Grid.Column="2" Text="0"
+                             Watermark="Branch 2 stock" />
+                  </Grid>
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBox x:Name="_newProductReserve" Text="0" Watermark="Initial HQ reserve" />
+                    <Button x:Name="_addProductButton" Grid.Column="1" Classes="primary allocate"
+                            Content="Add New Product" />
+                  </Grid>
                 </StackPanel>
-                <StackPanel Spacing="3" Margin="0,0,8,4">
-                  <TextBlock Text="BRANCH" Classes="eyebrow" />
-                  <ComboBox x:Name="_branchSelector" Width="118" SelectedIndex="0">
-                    <ComboBoxItem Content="Branch 1" />
-                    <ComboBoxItem Content="Branch 2" />
-                  </ComboBox>
-                </StackPanel>
-                <StackPanel Spacing="3" Margin="0,0,8,4">
-                  <TextBlock Text="QUANTITY" Classes="eyebrow" />
-                  <TextBox x:Name="_quantity" Text="10" Width="78" />
-                </StackPanel>
-                <Button x:Name="_replenishButton" Grid.Column="3" Classes="primary allocate"
-                        Content="Allocate Stock" VerticalAlignment="Bottom"
-                        Margin="0,0,0,4" />
-              </WrapPanel>
+              </Border>
+              <Border Classes="surface" Padding="12">
+                <Grid ColumnDefinitions="*,110,Auto" ColumnSpacing="8">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="RESTOCK HQ RESERVE" Classes="eyebrow" />
+                    <ComboBox x:Name="_reserveSkuSelector">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="inventory:ProductDefinition">
+                          <TextBlock Text="{Binding Name}" FontSize="11" />
+                        </DataTemplate>
+                      </ComboBox.ItemTemplate>
+                    </ComboBox>
+                  </StackPanel>
+                  <TextBox x:Name="_reserveQuantity" Grid.Column="1" Text="10"
+                           Watermark="Quantity" VerticalAlignment="Bottom" />
+                  <Button x:Name="_restockReserveButton" Grid.Column="2" Classes="primary allocate"
+                          Content="Restock HQ Reserve" VerticalAlignment="Bottom" />
+                </Grid>
+              </Border>
             </StackPanel>
           </Border>
-        </Grid>
-      </Border>
+        </TabItem>
+
+        <TabItem Header="Branch Memos &amp; Inbox">
+          <Border Classes="surface" Padding="12">
+            <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+              <Border Classes="surface" Padding="10">
+                <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                    <StackPanel Spacing="2">
+                      <TextBlock Text="BRANCH MEMO / BROADCAST" Classes="eyebrow" />
+                      <TextBlock Text="Persisted to HQ WAL and replayed after branch reconnects" Classes="muted" />
+                    </StackPanel>
+                    <ComboBox x:Name="_memoPriority" Grid.Column="1" Width="100" SelectedIndex="0">
+                      <ComboBoxItem Content="Info" />
+                      <ComboBoxItem Content="Urgent" />
+                    </ComboBox>
+                    <ComboBox x:Name="_memoTarget" Grid.Column="2" Width="128" SelectedIndex="0">
+                      <ComboBoxItem Content="All Branches" />
+                      <ComboBoxItem Content="Branch 1" />
+                      <ComboBoxItem Content="Branch 2" />
+                    </ComboBox>
+                  </Grid>
+                  <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBox x:Name="_memoTitle" Watermark="Memo title" />
+                    <Button x:Name="_sendMemo" Grid.Column="1" Classes="primary allocate"
+                            Content="Send Memo" />
+                  </Grid>
+                  <TextBox x:Name="_memoBody" Grid.Row="2" Height="68"
+                           AcceptsReturn="True" TextWrapping="Wrap"
+                           VerticalContentAlignment="Top"
+                           Watermark="Enter an operations update for all branches" />
+                </Grid>
+              </Border>
+              <Grid Grid.Row="2" ColumnDefinitions="*,*" ColumnSpacing="8">
+                <Grid RowDefinitions="Auto,*" RowSpacing="6">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="2">
+                      <TextBlock Text="SENT MEMOS" Classes="eyebrow" />
+                      <TextBlock Text="Latest HQ broadcasts" Classes="muted" />
+                    </StackPanel>
+                    <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
+                            BorderThickness="1" CornerRadius="12" Padding="10,5">
+                      <TextBlock Text="{Binding SentMemos.Count, StringFormat='{}{0} SENT'}"
+                                 Classes="eyebrow" />
+                    </Border>
+                  </Grid>
+                  <Grid Grid.Row="1">
+                    <ScrollViewer x:Name="_sentMemoScroller" VerticalScrollBarVisibility="Auto">
+                      <ItemsControl ItemsSource="{Binding SentMemos}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="protocol:BroadcastMemo">
+                            <Border Background="#0F172A" BorderBrush="#1F2937"
+                                    BorderThickness="0,0,0,1" Padding="9,7">
+                              <Grid RowDefinitions="Auto,Auto,*" RowSpacing="4">
+                                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
+                                  <Border Grid.Column="0" IsVisible="{Binding IsUrgent}"
+                                          Background="#7F1D1D" BorderBrush="#EF4444"
+                                          BorderThickness="1" CornerRadius="12" Padding="7,3">
+                                    <TextBlock Text="URGENT" FontSize="9" FontWeight="Bold"
+                                               Foreground="#FCA5A5" />
+                                  </Border>
+                                  <Border Grid.Column="0" IsVisible="{Binding IsInfo}"
+                                          Background="#082F49" BorderBrush="#0284C7"
+                                          BorderThickness="1" CornerRadius="12" Padding="7,3">
+                                    <TextBlock Text="INFO" FontSize="9" FontWeight="Bold"
+                                               Foreground="#7DD3FC" />
+                                  </Border>
+                                  <Border Grid.Column="1" Background="#1E293B" BorderBrush="#334155"
+                                          BorderThickness="1" CornerRadius="12" Padding="7,3">
+                                    <TextBlock Text="{Binding TargetBranchText}" FontSize="9"
+                                               FontWeight="Bold" Foreground="#CBD5E1" />
+                                  </Border>
+                                  <TextBlock Grid.Column="2" Text="{Binding Title}"
+                                             Foreground="#F8FAFC" FontWeight="Bold" />
+                                  <TextBlock Grid.Column="3" Text="{Binding TimestampText}"
+                                             Classes="muted" />
+                                </Grid>
+                                <TextBlock Grid.Row="1" Text="{Binding Sender}" Classes="muted" />
+                                <TextBlock Grid.Row="2" Text="{Binding Body}" Classes="muted"
+                                           TextWrapping="Wrap" />
+                              </Grid>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                    <TextBlock x:Name="_noSentMemos" Text="No HQ memos have been sent yet."
+                               Classes="muted" HorizontalAlignment="Center"
+                               VerticalAlignment="Center" />
+                  </Grid>
+                </Grid>
+                <Grid Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="6">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="2">
+                      <TextBlock Text="INCOMING BRANCH MESSAGES" Classes="eyebrow" />
+                      <TextBlock Text="Durable HQ inbox · idempotent by branch and ID"
+                                 Classes="muted" />
+                    </StackPanel>
+                    <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
+                            BorderThickness="1" CornerRadius="12" Padding="10,5">
+                      <TextBlock Text="{Binding BranchMessages.Count, StringFormat='{}{0} RECEIVED'}"
+                                 Classes="eyebrow" />
+                    </Border>
+                  </Grid>
+                  <Grid Grid.Row="1">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                      <ItemsControl ItemsSource="{Binding BranchMessages}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="protocol:BranchMessage">
+                            <Border Background="#0F172A" BorderBrush="#1F2937"
+                                    BorderThickness="0,0,0,1" Padding="9,7">
+                              <Grid RowDefinitions="Auto,*" RowSpacing="5">
+                                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
+                                  <Border Background="#064E3B" CornerRadius="10" Padding="7,3">
+                                    <TextBlock Text="{Binding BranchBadge}" FontSize="9"
+                                               FontWeight="Bold" Foreground="#6EE7B7" />
+                                  </Border>
+                                  <Border Grid.Column="1" Background="#1E293B"
+                                          BorderBrush="#334155" BorderThickness="1"
+                                          CornerRadius="10" Padding="7,3">
+                                    <TextBlock Text="{Binding CategoryText}" FontSize="9"
+                                               FontWeight="Bold" Foreground="#CBD5E1" />
+                                  </Border>
+                                  <TextBlock Grid.Column="3" Text="{Binding TimestampText}"
+                                             Classes="muted" />
+                                </Grid>
+                                <TextBlock Grid.Row="1" Text="{Binding Body}" Classes="muted"
+                                           TextWrapping="Wrap" />
+                              </Grid>
+                            </Border>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                    <TextBlock x:Name="_noBranchMessages"
+                               Text="No branch messages received."
+                               Classes="muted" HorizontalAlignment="Center"
+                               VerticalAlignment="Center" />
+                  </Grid>
+                </Grid>
+              </Grid>
+            </Grid>
+          </Border>
+        </TabItem>
+      </TabControl>
     </Grid>
 
-    <Border Grid.Row="2" Classes="surface" Padding="12" Height="140"
+    <Border Grid.Row="3" Classes="surface" Padding="12" Height="140"
             IsVisible="{Binding IsTelemetryVisible}">
       <Grid RowDefinitions="Auto,*" RowSpacing="6">
         <Grid ColumnDefinitions="*,Auto">

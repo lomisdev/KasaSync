@@ -9,7 +9,12 @@ public enum MessageType : byte
     Ack = 0x02,
     StockNack = 0x03,
     Heartbeat = 0x04,
-    StockSnapshot = 0x05
+    StockSnapshot = 0x05,
+    BranchMessage = 0x06,
+    Hello = 0x07,
+    MemoAck = 0x08,
+    BranchMessageAck = 0x09,
+    BroadcastMemo = 0x0A
 }
 
 public sealed record ProtocolFrame(MessageType Type, uint BranchId, uint SequenceNumber, byte[] Payload)

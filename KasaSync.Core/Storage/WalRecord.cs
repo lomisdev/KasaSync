@@ -6,7 +6,9 @@ public enum WalEvent : byte
     Confirm = 2,
     Acknowledge = 3,
     Replenish = 4,
-    ReservedSale = 5
+    ReservedSale = 5,
+    StockSnapshot = 6,
+    RestockReserve = 7
 }
 
 public enum PaymentMode : byte

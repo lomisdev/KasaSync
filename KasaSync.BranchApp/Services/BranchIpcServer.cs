@@ -2,6 +2,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Collections.Concurrent;
 using KasaSync.Core.Properties;
+using KasaSync.Core.Storage;
 
 namespace KasaSync.BranchApp.Services;
 
@@ -9,7 +10,7 @@ internal sealed class BranchIpcServer : IAsyncDisposable
 {
     private readonly string _path;
     private readonly Func<BranchSnapshot> _getSnapshot;
-    private readonly Func<uint, CancellationToken, Task<BranchSale>> _confirm;
+    private readonly Func<uint, CancellationToken, Task<BranchSaleRecord>> _confirm;
     private readonly Action<string> _log;
     private readonly CancellationTokenSource _stop = new();
     private readonly ConcurrentDictionary<long, Task> _handlers = new();
@@ -18,7 +19,7 @@ internal sealed class BranchIpcServer : IAsyncDisposable
     private long _nextHandlerId;
 
     public BranchIpcServer(string path, Func<BranchSnapshot> getSnapshot,
-        Func<uint, CancellationToken, Task<BranchSale>> confirm, Action<string> log)
+        Func<uint, CancellationToken, Task<BranchSaleRecord>> confirm, Action<string> log)
     {
         _path = path;
         _getSnapshot = getSnapshot;

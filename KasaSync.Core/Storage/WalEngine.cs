@@ -33,7 +33,7 @@ public sealed class WalEngine : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var fileLock = AcquireFileLock();
+            using var fileLock = PosixFileLock.Acquire(GetFileDescriptor());
             var fileLength = RandomAccess.GetLength(_handle);
             var validLength = 0L;
             var ackedOffset = 0L;
@@ -81,14 +81,15 @@ public sealed class WalEngine : IDisposable
             var descriptor = GetFileDescriptor();
             var startedAt = Stopwatch.GetTimestamp();
             long endOffset;
-            using (AcquireFileLock())
+            using (PosixFileLock.Acquire(GetFileDescriptor()))
             {
                 var offset = RandomAccess.GetLength(_handle);
                 RandomAccess.Write(_handle, bytes, offset);
-                FlushFile();
+                FlushFile(record.Event == WalEvent.RestockReserve);
                 endOffset = offset + RecordLength;
             }
-            Telemetry?.Invoke($"flock(fd={descriptor}, LOCK_EX) -> write({bytes.Length}B) -> fdatasync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> flock(fd={descriptor}, LOCK_UN).");
+            var syncCall = record.Event == WalEvent.RestockReserve ? "fsync()" : "fdatasync()";
+            Telemetry?.Invoke($"flock(fd={descriptor}, LOCK_EX) -> write({bytes.Length}B) -> {syncCall} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> flock(fd={descriptor}, LOCK_UN).");
             return endOffset;
         }
         finally
@@ -103,7 +104,7 @@ public sealed class WalEngine : IDisposable
         _gate.Wait();
         try
         {
-            using (AcquireFileLock())
+            using (PosixFileLock.Acquire(GetFileDescriptor()))
                 FlushFile();
             Telemetry?.Invoke("WAL fdatasync() flush completed.");
         }
@@ -182,18 +183,26 @@ public sealed class WalEngine : IDisposable
 
     private static void ValidateRecord(WalRecord record)
     {
+        var branchIdValid = record.BranchId is >= 1 and <= 2 ||
+                            record.Event == WalEvent.RestockReserve && record.BranchId == 0;
         if (record.PaymentReference is null ||
-            record.BranchId is < 1 or > 2 ||
+            !branchIdValid ||
             !Enum.IsDefined(record.Event) ||
             !Enum.IsDefined(record.PaymentMode) ||
             !Enum.IsDefined(record.Status) ||
             record.PaymentReference.Length > 10)
             throw new ArgumentException("Invalid WAL record fields.", nameof(record));
 
-        if (record.Event is WalEvent.Sale or WalEvent.Confirm or WalEvent.Replenish or WalEvent.ReservedSale)
+        if (record.Event is WalEvent.Sale or WalEvent.Confirm or WalEvent.Replenish or
+            WalEvent.ReservedSale or WalEvent.RestockReserve)
         {
             if (record.Quantity <= 0 || record.SkuId == 0)
                 throw new ArgumentException("WAL transaction records require a valid SKU and positive quantity.", nameof(record));
+        }
+        else if (record.Event == WalEvent.StockSnapshot)
+        {
+            if (record.SequenceNumber != 0 || record.SkuId == 0 || record.Quantity < 0)
+                throw new ArgumentException("WAL stock snapshots require a SKU and non-negative absolute quantity.", nameof(record));
         }
         else if (record.SequenceNumber == 0 || record.Quantity != 0)
         {
@@ -206,28 +215,16 @@ public sealed class WalEngine : IDisposable
             throw new ArgumentException("Reserved sale records must represent pending M-Pesa payments.", nameof(record));
     }
 
-    private FileLock AcquireFileLock()
-    {
-        var descriptor = GetFileDescriptor();
-        while (PosixNative.flock(descriptor, PosixNative.LockExclusive) != 0)
-        {
-            var error = Marshal.GetLastPInvokeError();
-            if (error == 4)
-                continue;
-            throw new IOException($"flock(fd={descriptor}, LOCK_EX) failed with errno {error}.");
-        }
-        return new FileLock(descriptor);
-    }
-
     private int GetFileDescriptor() => checked((int)_handle.DangerousGetHandle());
 
-    private void FlushFile()
+    private void FlushFile(bool fullSync = false)
     {
         var descriptor = checked((int)_handle.DangerousGetHandle());
-        if (PosixNative.fdatasync(descriptor) != 0)
+        var result = fullSync ? PosixNative.fsync(descriptor) : PosixNative.fdatasync(descriptor);
+        if (result != 0)
         {
             var error = Marshal.GetLastPInvokeError();
-            throw new IOException($"fdatasync(fd={descriptor}) failed with errno {error}.");
+            throw new IOException($"{(fullSync ? "fsync" : "fdatasync")}(fd={descriptor}) failed with errno {error}.");
         }
     }
 
@@ -246,21 +243,4 @@ public sealed class WalEngine : IDisposable
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 
-    private sealed class FileLock(int descriptor) : IDisposable
-    {
-        private int _descriptor = descriptor;
-
-        public void Dispose()
-        {
-            if (_descriptor < 0)
-                return;
-            var descriptorToUnlock = _descriptor;
-            _descriptor = -1;
-            if (PosixNative.flock(descriptorToUnlock, PosixNative.LockUnlock) != 0)
-            {
-                var error = Marshal.GetLastPInvokeError();
-                throw new IOException($"flock(fd={descriptorToUnlock}, LOCK_UN) failed with errno {error}.");
-            }
-        }
-    }
 }
