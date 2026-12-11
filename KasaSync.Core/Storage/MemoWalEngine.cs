@@ -86,7 +86,7 @@ public sealed class MemoWalEngine : IDisposable
             {
                 RandomAccess.SetLength(_handle, validLength);
                 FlushFile();
-                Telemetry?.Invoke($"Memo WAL recovery truncated {fileLength - validLength} trailing bytes; fsync() completed.");
+                Telemetry?.Invoke($"Memo WAL recovery truncated {fileLength - validLength} trailing bytes; {FlushDescription()} completed.");
             }
             return new MemoWalRecovery(memos, validLength);
         }
@@ -126,7 +126,7 @@ public sealed class MemoWalEngine : IDisposable
             var unlockDescription = OperatingSystem.IsWindows()
                 ? "unlock"
                 : $"flock(fd={descriptor}, LOCK_UN)";
-            Telemetry?.Invoke($"{lockDescription} -> memo append({bytes.Length}B) -> fsync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> {unlockDescription}.");
+            Telemetry?.Invoke($"{lockDescription} -> memo append({bytes.Length}B) -> {FlushDescription()} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> {unlockDescription}.");
             return endOffset;
         }
         finally
@@ -170,6 +170,8 @@ public sealed class MemoWalEngine : IDisposable
         if (PosixNative.fsync(descriptor) != 0)
             throw new IOException($"fsync(fd={descriptor}) failed with errno {Marshal.GetLastPInvokeError()}.");
     }
+
+    private static string FlushDescription() => OperatingSystem.IsWindows() ? "FlushToDisk()" : "fsync()";
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 }

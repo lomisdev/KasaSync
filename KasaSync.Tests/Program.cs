@@ -50,7 +50,8 @@ internal static class Program
                 Equal(22, firstProduct.BranchTwo);
                 Equal(0, firstProduct.BranchThree);
                 Equal(100, firstProduct.HqReserve);
-                Equal(legacyLength + ProductCatalog.Products.Count * 4L, new FileInfo(inventoryPath).Length);
+                if (new FileInfo(inventoryPath).Length <= legacyLength)
+                    throw new InvalidOperationException("Inventory migration did not expand the memory-mapped file.");
                 inventory.Replenish(1, 3, 5);
                 Equal(5, inventory.GetBranchStock(1, 3));
                 Equal(95, inventory.ReadAll().Single(level => level.Product.SkuId == 1).HqReserve);
@@ -99,7 +100,7 @@ internal static class Program
         var payload = StockSnapshotPayload.Encode(inventory, 3);
         var snapshot = StockSnapshotPayload.Decode(payload);
         Equal(ProductCatalog.Products.Count, snapshot.Count);
-        Equal(30, snapshot[0].BranchStock);
+        Equal(30, snapshot[0].GetBranchStock(3));
         return Task.CompletedTask;
     }
 

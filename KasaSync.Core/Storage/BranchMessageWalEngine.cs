@@ -79,7 +79,7 @@ public sealed class BranchMessageWalEngine : IDisposable
             {
                 RandomAccess.SetLength(_handle, validLength);
                 FlushFile();
-                Telemetry?.Invoke($"Branch message WAL recovery truncated {fileLength - validLength} trailing bytes; fsync() completed.");
+                Telemetry?.Invoke($"Branch message WAL recovery truncated {fileLength - validLength} trailing bytes; {FlushDescription()} completed.");
             }
             _recovered = true;
             return new BranchMessageWalRecovery(
@@ -205,7 +205,7 @@ public sealed class BranchMessageWalEngine : IDisposable
         var unlockDescription = OperatingSystem.IsWindows()
             ? "unlock"
             : $"flock(fd={descriptor}, LOCK_UN)";
-        Telemetry?.Invoke($"{lockDescription} -> branch message WAL append({bytes.Length}B) -> fsync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> {unlockDescription}.");
+        Telemetry?.Invoke($"{lockDescription} -> branch message WAL append({bytes.Length}B) -> {FlushDescription()} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> {unlockDescription}.");
     }
 
     private bool TryApplyRecord(ReadOnlySpan<byte> payload)
@@ -272,6 +272,8 @@ public sealed class BranchMessageWalEngine : IDisposable
         if (PosixNative.fsync(descriptor) != 0)
             throw new IOException($"fsync(fd={descriptor}) failed with errno {Marshal.GetLastPInvokeError()}.");
     }
+
+    private static string FlushDescription() => OperatingSystem.IsWindows() ? "FlushToDisk()" : "fsync()";
 
     private void EnsureRecovered()
     {
