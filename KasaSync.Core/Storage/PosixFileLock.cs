@@ -48,6 +48,8 @@ internal sealed class PosixFileLock : IDisposable
     {
         if (_lockStream is not null)
         {
+            if (!OperatingSystem.IsWindows())
+                throw new PlatformNotSupportedException("Windows file locks can only be released on Windows.");
             var lockStream = _lockStream;
             _lockStream = null;
             try
