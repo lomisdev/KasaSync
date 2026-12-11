@@ -13,6 +13,7 @@ public sealed class MemoWalEngine : IDisposable
 {
     private const int HeaderLength = 4;
     private const int TrailerLength = 4;
+    private readonly string _path;
     private readonly SafeFileHandle _handle;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _disposed;
@@ -20,10 +21,11 @@ public sealed class MemoWalEngine : IDisposable
     public MemoWalEngine(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        _path = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(_path);
         if (directory is not null)
             Directory.CreateDirectory(directory);
-        _handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, FileOptions.WriteThrough);
+        _handle = File.OpenHandle(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.WriteThrough);
     }
 
     public event Action<string>? Telemetry;
@@ -34,7 +36,7 @@ public sealed class MemoWalEngine : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var fileLock = PosixFileLock.Acquire(GetFileDescriptor());
+            using var fileLock = CrossPlatformFileLock.Acquire(_path, _handle);
             var fileLength = RandomAccess.GetLength(_handle);
             var validLength = 0L;
             uint previousMemoId = 0;
@@ -111,14 +113,15 @@ public sealed class MemoWalEngine : IDisposable
             var descriptor = GetFileDescriptor();
             var startedAt = Stopwatch.GetTimestamp();
             long endOffset;
-            using (PosixFileLock.Acquire(descriptor))
+            using (CrossPlatformFileLock.Acquire(_path, _handle))
             {
                 var offset = RandomAccess.GetLength(_handle);
                 RandomAccess.Write(_handle, bytes, offset);
                 FlushFile();
                 endOffset = offset + bytes.Length;
             }
-            Telemetry?.Invoke($"flock(fd={descriptor}, LOCK_EX) -> memo append({bytes.Length}B) -> fsync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> flock(fd={descriptor}, LOCK_UN).");
+            var lockDescription = OperatingSystem.IsWindows() ? "Windows file lock" : $"flock(fd={descriptor}, LOCK_EX)";
+            Telemetry?.Invoke($"{lockDescription} -> memo append({bytes.Length}B) -> fsync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> unlock.");
             return endOffset;
         }
         finally
@@ -136,7 +139,8 @@ public sealed class MemoWalEngine : IDisposable
         _gate.Dispose();
     }
 
-    private int GetFileDescriptor() => checked((int)_handle.DangerousGetHandle());
+    private int GetFileDescriptor() =>
+        OperatingSystem.IsWindows() ? -1 : checked((int)_handle.DangerousGetHandle());
 
     private bool ReadExact(Span<byte> destination, long offset)
     {
@@ -153,6 +157,11 @@ public sealed class MemoWalEngine : IDisposable
 
     private void FlushFile()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            RandomAccess.FlushToDisk(_handle);
+            return;
+        }
         if (PosixNative.fsync(GetFileDescriptor()) != 0)
             throw new IOException($"fsync(fd={GetFileDescriptor()}) failed with errno {Marshal.GetLastPInvokeError()}.");
     }

@@ -115,7 +115,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (_skuSelector.SelectedItem is not ProductDefinition product ||
-            _branchSelector.SelectedIndex is < 0 or > 1 ||
+            _branchSelector.SelectedIndex is < 0 or > 2 ||
             !int.TryParse(_quantity.Text, out var quantity) || quantity <= 0)
         {
             AppendLog("Choose a SKU and branch, then enter a positive quantity.");
@@ -170,6 +170,7 @@ public sealed partial class MainWindow : Window
             price <= 0 ||
             !int.TryParse(_newProductBranchOne.Text, out var branchOne) || branchOne < 0 ||
             !int.TryParse(_newProductBranchTwo.Text, out var branchTwo) || branchTwo < 0 ||
+            !int.TryParse(_newProductBranchThree.Text, out var branchThree) || branchThree < 0 ||
             !int.TryParse(_newProductReserve.Text, out var reserve) || reserve < 0)
         {
             AppendLog("Enter a product name, category, positive KES price, and non-negative starting stock.");
@@ -178,12 +179,14 @@ public sealed partial class MainWindow : Window
         try
         {
             var priceCents = checked((long)decimal.Round(price * 100m, 0, MidpointRounding.AwayFromZero));
-            var product = await _server.AddProductAsync(name, category, priceCents, branchOne, branchTwo, reserve);
+            var product = await _server.AddProductAsync(
+                name, category, priceCents, branchOne, branchTwo, branchThree, reserve);
             _newProductName.Text = string.Empty;
             _newProductCategory.Text = string.Empty;
             _newProductPrice.Text = string.Empty;
             _newProductBranchOne.Text = "0";
             _newProductBranchTwo.Text = "0";
+            _newProductBranchThree.Text = "0";
             _newProductReserve.Text = "0";
             Dispatcher.UIThread.Post(RefreshSnapshot);
             AppendLog($"Added SKU {product.SkuId} ({product.Name}); catalog snapshot pushed to connected branches.");
@@ -204,7 +207,7 @@ public sealed partial class MainWindow : Window
         var title = _memoTitle.Text?.Trim() ?? string.Empty;
         var body = _memoBody.Text?.Trim() ?? string.Empty;
         if (_memoPriority.SelectedIndex is < 0 or > 1 ||
-            _memoTarget.SelectedIndex is < 0 or > 2 ||
+            _memoTarget.SelectedIndex is < 0 or > 3 ||
             string.IsNullOrWhiteSpace(title) ||
             string.IsNullOrWhiteSpace(body))
         {
@@ -217,6 +220,7 @@ public sealed partial class MainWindow : Window
         {
             1 => MemoTargetBranch.Branch1,
             2 => MemoTargetBranch.Branch2,
+            3 => MemoTargetBranch.Branch3,
             _ => MemoTargetBranch.All
         };
         try
@@ -276,8 +280,8 @@ public sealed partial class MainWindow : Window
             _noSentMemos.IsVisible = SentMemos.Count == 0;
             RefreshBranchMessages(snapshot.BranchMessages);
             _mmapStatus.Text = snapshot.LastMmapFlushUtc == DateTimeOffset.MinValue
-                ? "Memory-mapped inventory · not yet flushed"
-                : $"Memory-mapped inventory · last msync {snapshot.LastMmapFlushUtc:HH:mm:ss.fff} UTC";
+                ? "Inventory storage · not yet flushed"
+                : $"Inventory storage · last flush {snapshot.LastMmapFlushUtc:HH:mm:ss.fff} UTC";
             SetTelemetry(snapshot.Telemetry);
         }
     }
@@ -339,10 +343,11 @@ public sealed partial class MainWindow : Window
                 product,
                 product.BranchOneAllocation,
                 product.BranchTwoAllocation,
+                product.BranchThreeAllocation,
                 product.HqReserve))
             .ToArray();
         var key = string.Join('|', levels.Select(level =>
-            $"{level.Product.SkuId}:{level.Product.Name}:{level.Product.Category}:{level.Product.PriceCents}:{level.BranchOne}:{level.BranchTwo}:{level.HqReserve}"));
+            $"{level.Product.SkuId}:{level.Product.Name}:{level.Product.Category}:{level.Product.PriceCents}:{level.BranchOne}:{level.BranchTwo}:{level.BranchThree}:{level.HqReserve}"));
         if (key == _lastStockRowsKey)
             return;
         _lastStockRowsKey = key;
@@ -353,6 +358,7 @@ public sealed partial class MainWindow : Window
                 $"SKU {level.Product.SkuId}  {level.Product.Name}",
                 level.BranchOne.ToString(),
                 level.BranchTwo.ToString(),
+                level.BranchThree.ToString(),
                 level.HqReserve.ToString()));
         }
     }
@@ -361,14 +367,15 @@ public sealed partial class MainWindow : Window
         string product,
         string branchOne,
         string branchTwo,
+        string branchThree,
         string reserve)
     {
         var row = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,76,76,80"),
+            ColumnDefinitions = new ColumnDefinitions("*,64,64,64,80"),
             ColumnSpacing = 6
         };
-        var values = new[] { product, branchOne, branchTwo, reserve };
+        var values = new[] { product, branchOne, branchTwo, branchThree, reserve };
         for (var index = 0; index < values.Length; index++)
         {
             Control cell = index == 0

@@ -159,11 +159,12 @@
                 </Border>
               </Grid>
               <Border Grid.Row="1" Background="#0F172A" CornerRadius="6" Padding="10,7">
-                <Grid ColumnDefinitions="*,76,76,80" ColumnSpacing="6">
+                <Grid ColumnDefinitions="*,64,64,64,80" ColumnSpacing="6">
                   <TextBlock Text="PRODUCT / SKU" Classes="eyebrow" FontSize="9" />
                   <TextBlock Grid.Column="1" Text="BRANCH 1" Classes="eyebrow" FontSize="9" />
                   <TextBlock Grid.Column="2" Text="BRANCH 2" Classes="eyebrow" FontSize="9" />
-                  <TextBlock Grid.Column="3" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" />
+                  <TextBlock Grid.Column="3" Text="BRANCH 3" Classes="eyebrow" FontSize="9" />
+                  <TextBlock Grid.Column="4" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" />
                 </Grid>
               </Border>
               <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
@@ -190,6 +191,7 @@
                       <ComboBox x:Name="_branchSelector" Width="118" SelectedIndex="0">
                         <ComboBoxItem Content="Branch 1" />
                         <ComboBoxItem Content="Branch 2" />
+                        <ComboBoxItem Content="Branch 3" />
                       </ComboBox>
                     </StackPanel>
                     <StackPanel Spacing="3" Margin="0,0,8,4">
@@ -216,12 +218,14 @@
                     <TextBox x:Name="_newProductName" Watermark="Product name" />
                     <TextBox x:Name="_newProductCategory" Grid.Column="1" Watermark="Category" />
                   </Grid>
-                  <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                  <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="8">
                     <TextBox x:Name="_newProductPrice" Watermark="Unit price (KES)" />
                     <TextBox x:Name="_newProductBranchOne" Grid.Column="1" Text="0"
                              Watermark="Branch 1 stock" />
                     <TextBox x:Name="_newProductBranchTwo" Grid.Column="2" Text="0"
                              Watermark="Branch 2 stock" />
+                    <TextBox x:Name="_newProductBranchThree" Grid.Column="3" Text="0"
+                             Watermark="Branch 3 stock" />
                   </Grid>
                   <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                     <TextBox x:Name="_newProductReserve" Text="0" Watermark="Initial HQ reserve" />
@@ -270,6 +274,7 @@
                       <ComboBoxItem Content="All Branches" />
                       <ComboBoxItem Content="Branch 1" />
                       <ComboBoxItem Content="Branch 2" />
+                      <ComboBoxItem Content="Branch 3" />
                     </ComboBox>
                   </Grid>
                   <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -402,8 +407,8 @@
       <Grid RowDefinitions="Auto,*" RowSpacing="6">
         <Grid ColumnDefinitions="*,Auto">
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBlock Text="SYSCALL / SOCKET TELEMETRY" Classes="eyebrow" />
-            <TextBlock Text="epoll · TCP · WAL · mmap(MS_SYNC)" Classes="muted" />
+            <TextBlock Text="STORAGE / SOCKET TELEMETRY" Classes="eyebrow" />
+            <TextBlock Text="TCP · WAL · MEMORY MAP" Classes="muted" />
           </StackPanel>
           <TextBlock Grid.Column="1" Text="LIVE EVENT STREAM" Classes="eyebrow"
                      Foreground="#38BDF8" />

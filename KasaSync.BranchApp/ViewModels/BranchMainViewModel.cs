@@ -216,7 +216,13 @@ public sealed class BranchMainViewModel : INotifyPropertyChanged
             var stock = inventory.FirstOrDefault(level => level.Product.SkuId == item.Product.SkuId);
             if (stock is null)
                 continue;
-            var availableStock = branchId == 1 ? stock.BranchOne : stock.BranchTwo;
+            var availableStock = branchId switch
+            {
+                1 => stock.BranchOne,
+                2 => stock.BranchTwo,
+                3 => stock.BranchThree,
+                _ => throw new ArgumentOutOfRangeException(nameof(branchId), "Branch ID must be between 1 and 3.")
+            };
             var oldStock = item.AvailableStock;
             item.SetAvailableStock(availableStock);
             changed |= item.AvailableStock != oldStock;

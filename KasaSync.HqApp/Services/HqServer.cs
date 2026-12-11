@@ -165,12 +165,13 @@ public sealed class HqServer : IDisposable
         long priceCents,
         int branchOne,
         int branchTwo,
+        int branchThree,
         int reserve,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(category);
-        if (priceCents <= 0 || branchOne < 0 || branchTwo < 0 || reserve < 0)
+        if (priceCents <= 0 || branchOne < 0 || branchTwo < 0 || branchThree < 0 || reserve < 0)
             throw new ArgumentOutOfRangeException(nameof(priceCents), "Product price must be positive and initial stock values cannot be negative.");
 
         ProductDefinition product;
@@ -187,7 +188,7 @@ public sealed class HqServer : IDisposable
                 Encoding.UTF8.GetByteCount(productCategory) > 64)
                 throw new ArgumentOutOfRangeException(nameof(name), "Product name and category must fit the catalog fields.");
             product = new ProductDefinition(skuId, productName, priceCents,
-                branchOne, branchTwo, reserve, productCategory);
+                branchOne, branchTwo, branchThree, reserve, productCategory);
             await _catalogWal.AppendAsync(product, cancellationToken).ConfigureAwait(false);
             _inventory.AddProduct(product);
             Log($"New SKU {product.SkuId} ({product.Name}) committed to catalog WAL and mmap.");
@@ -316,7 +317,7 @@ public sealed class HqServer : IDisposable
                 if (frame is null)
                     break;
                 Log($"RX {frame.Type} branch={frame.BranchId} seq={frame.SequenceNumber} payload={frame.Payload.Length}B CRC32=OK.");
-                if (frame.BranchId is < 1 or > 2)
+                if (frame.BranchId is < 1 or > 3)
                     throw new InvalidDataException($"Unsupported branch ID {frame.BranchId}.");
                 if (!helloReceived)
                 {
