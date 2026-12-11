@@ -61,7 +61,7 @@ public static class BranchMessagePayload
 
     private static void ValidateMessage(BranchMessage message)
     {
-        if (message.MessageId == 0 || message.BranchId is < 1 or > 2 ||
+        if (message.MessageId == 0 || message.BranchId is < 1 or > 3 ||
             !Enum.IsDefined(message.Category) || string.IsNullOrWhiteSpace(message.Body))
             throw new ArgumentException("Branch message ID, branch, category, and body must be valid.", nameof(message));
     }

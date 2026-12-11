@@ -17,6 +17,7 @@ public sealed class BranchMessageWalEngine : IDisposable
     private const byte AcknowledgementRecord = 2;
     private const int EnvelopeLength = 4;
     private const int TrailerLength = 4;
+    private readonly string _path;
     private readonly SafeFileHandle _handle;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<(uint BranchId, uint MessageId), BranchMessageStatus> _messages = [];
@@ -27,10 +28,11 @@ public sealed class BranchMessageWalEngine : IDisposable
     public BranchMessageWalEngine(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        _path = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(_path);
         if (directory is not null)
             Directory.CreateDirectory(directory);
-        _handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, FileOptions.WriteThrough);
+        _handle = File.OpenHandle(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.WriteThrough);
     }
 
     public event Action<string>? Telemetry;
@@ -41,7 +43,7 @@ public sealed class BranchMessageWalEngine : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var fileLock = PosixFileLock.Acquire(GetFileDescriptor());
+            using var fileLock = PosixFileLock.Acquire(_handle, _path);
             _messages.Clear();
             _highestMessageIds.Clear();
             var fileLength = RandomAccess.GetLength(_handle);
@@ -130,7 +132,7 @@ public sealed class BranchMessageWalEngine : IDisposable
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        if (branchId is < 1 or > 2 || messageId == 0)
+        if (branchId is < 1 or > 3 || messageId == 0)
             throw new ArgumentOutOfRangeException(nameof(messageId), "Acknowledgement branch and message ID must be valid.");
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -162,7 +164,7 @@ public sealed class BranchMessageWalEngine : IDisposable
         _gate.Wait();
         try
         {
-            using (PosixFileLock.Acquire(GetFileDescriptor()))
+            using (PosixFileLock.Acquire(_handle, _path))
                 FlushFile();
         }
         finally
@@ -189,15 +191,21 @@ public sealed class BranchMessageWalEngine : IDisposable
             bytes.AsSpan(EnvelopeLength + payload.Length, TrailerLength),
             Crc32.Compute(bytes.AsSpan(0, EnvelopeLength + payload.Length)));
 
-        var descriptor = GetFileDescriptor();
+        var descriptor = OperatingSystem.IsWindows() ? 0 : GetFileDescriptor();
         var startedAt = Stopwatch.GetTimestamp();
-        using (PosixFileLock.Acquire(descriptor))
+        using (PosixFileLock.Acquire(_handle, _path))
         {
             var offset = RandomAccess.GetLength(_handle);
             RandomAccess.Write(_handle, bytes, offset);
             FlushFile();
         }
-        Telemetry?.Invoke($"flock(fd={descriptor}, LOCK_EX) -> branch message WAL append({bytes.Length}B) -> fsync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> flock(fd={descriptor}, LOCK_UN).");
+        var lockDescription = OperatingSystem.IsWindows()
+            ? "Windows file lock"
+            : $"flock(fd={descriptor}, LOCK_EX)";
+        var unlockDescription = OperatingSystem.IsWindows()
+            ? "unlock"
+            : $"flock(fd={descriptor}, LOCK_UN)";
+        Telemetry?.Invoke($"{lockDescription} -> branch message WAL append({bytes.Length}B) -> fsync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> {unlockDescription}.");
     }
 
     private bool TryApplyRecord(ReadOnlySpan<byte> payload)
@@ -255,6 +263,11 @@ public sealed class BranchMessageWalEngine : IDisposable
 
     private void FlushFile()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            RandomAccess.FlushToDisk(_handle);
+            return;
+        }
         var descriptor = GetFileDescriptor();
         if (PosixNative.fsync(descriptor) != 0)
             throw new IOException($"fsync(fd={descriptor}) failed with errno {Marshal.GetLastPInvokeError()}.");

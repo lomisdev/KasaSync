@@ -10,7 +10,8 @@ public enum MemoTargetBranch : byte
 {
     All = 0,
     Branch1 = 1,
-    Branch2 = 2
+    Branch2 = 2,
+    Branch3 = 3
 }
 
 public sealed record BroadcastMemo(
@@ -28,6 +29,7 @@ public sealed record BroadcastMemo(
         MemoTargetBranch.All => "ALL BRANCHES",
         MemoTargetBranch.Branch1 => "DIRECT · BRANCH 1",
         MemoTargetBranch.Branch2 => "DIRECT · BRANCH 2",
+        MemoTargetBranch.Branch3 => "DIRECT · BRANCH 3",
         _ => "UNKNOWN TARGET"
     };
     public bool IsUrgent => Priority == MemoPriority.Urgent;
@@ -36,9 +38,10 @@ public sealed record BroadcastMemo(
 
     public bool Targets(uint branchId) => TargetBranch switch
     {
-        MemoTargetBranch.All => branchId is 1 or 2,
+        MemoTargetBranch.All => branchId is 1 or 2 or 3,
         MemoTargetBranch.Branch1 => branchId == 1,
         MemoTargetBranch.Branch2 => branchId == 2,
+        MemoTargetBranch.Branch3 => branchId == 3,
         _ => false
     };
 }

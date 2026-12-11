@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using KasaSync.Core.Properties;
 
 namespace KasaSync.Core.Storage;
@@ -6,11 +7,33 @@ namespace KasaSync.Core.Storage;
 internal sealed class PosixFileLock : IDisposable
 {
     private int _descriptor;
+    private FileStream? _lockStream;
 
-    private PosixFileLock(int descriptor) => _descriptor = descriptor;
-
-    public static PosixFileLock Acquire(int descriptor)
+    private PosixFileLock(int descriptor, FileStream? lockStream)
     {
+        _descriptor = descriptor;
+        _lockStream = lockStream;
+    }
+
+    public static PosixFileLock Acquire(SafeFileHandle handle, string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var lockStream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite,
+                FileShare.ReadWrite, 1, FileOptions.WriteThrough);
+            try
+            {
+                lockStream.Lock(0, 1);
+                return new PosixFileLock(-1, lockStream);
+            }
+            catch
+            {
+                lockStream.Dispose();
+                throw;
+            }
+        }
+
+        var descriptor = checked((int)handle.DangerousGetHandle());
         while (PosixNative.flock(descriptor, PosixNative.LockExclusive) != 0)
         {
             var error = Marshal.GetLastPInvokeError();
@@ -18,11 +41,25 @@ internal sealed class PosixFileLock : IDisposable
                 continue;
             throw new IOException($"flock(fd={descriptor}, LOCK_EX) failed with errno {error}.");
         }
-        return new PosixFileLock(descriptor);
+        return new PosixFileLock(descriptor, null);
     }
 
     public void Dispose()
     {
+        if (_lockStream is not null)
+        {
+            var lockStream = _lockStream;
+            _lockStream = null;
+            try
+            {
+                lockStream.Unlock(0, 1);
+            }
+            finally
+            {
+                lockStream.Dispose();
+            }
+            return;
+        }
         if (_descriptor < 0)
             return;
         var descriptor = _descriptor;

@@ -204,7 +204,7 @@ public sealed partial class MainWindow : Window
         var title = _memoTitle.Text?.Trim() ?? string.Empty;
         var body = _memoBody.Text?.Trim() ?? string.Empty;
         if (_memoPriority.SelectedIndex is < 0 or > 1 ||
-            _memoTarget.SelectedIndex is < 0 or > 2 ||
+            _memoTarget.SelectedIndex is < 0 or > 3 ||
             string.IsNullOrWhiteSpace(title) ||
             string.IsNullOrWhiteSpace(body))
         {
@@ -217,6 +217,7 @@ public sealed partial class MainWindow : Window
         {
             1 => MemoTargetBranch.Branch1,
             2 => MemoTargetBranch.Branch2,
+            3 => MemoTargetBranch.Branch3,
             _ => MemoTargetBranch.All
         };
         try
@@ -343,7 +344,7 @@ public sealed partial class MainWindow : Window
                 product.HqReserve))
             .ToArray();
         var key = string.Join('|', levels.Select(level =>
-            $"{level.Product.SkuId}:{level.Product.Name}:{level.Product.Category}:{level.Product.PriceCents}:{level.BranchOne}:{level.BranchTwo}:{level.HqReserve}"));
+            $"{level.Product.SkuId}:{level.Product.Name}:{level.Product.Category}:{level.Product.PriceCents}:{level.BranchOne}:{level.BranchTwo}:{level.BranchThree}:{level.HqReserve}"));
         if (key == _lastStockRowsKey)
             return;
         _lastStockRowsKey = key;

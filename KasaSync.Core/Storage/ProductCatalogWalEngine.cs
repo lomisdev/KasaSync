@@ -14,9 +14,11 @@ public sealed record ProductCatalogRecovery(IReadOnlyList<ProductDefinition> Pro
 public sealed class ProductCatalogWalEngine : IDisposable
 {
     private const int HeaderLength = 4;
-    private const int FixedPayloadLength = 28;
+    private const int PreviousFixedPayloadLength = 28;
+    private const int FixedPayloadLength = 32;
     private const int TrailerLength = 4;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private readonly string _path;
     private readonly SafeFileHandle _handle;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private uint _lastSkuId;
@@ -25,10 +27,11 @@ public sealed class ProductCatalogWalEngine : IDisposable
     public ProductCatalogWalEngine(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        _path = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(_path);
         if (directory is not null)
             Directory.CreateDirectory(directory);
-        _handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, FileOptions.WriteThrough);
+        _handle = File.OpenHandle(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.WriteThrough);
     }
 
     public event Action<string>? Telemetry;
@@ -39,7 +42,7 @@ public sealed class ProductCatalogWalEngine : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var fileLock = PosixFileLock.Acquire(GetFileDescriptor());
+            using var fileLock = PosixFileLock.Acquire(_handle, _path);
             var fileLength = RandomAccess.GetLength(_handle);
             var validLength = 0L;
             var products = new List<ProductDefinition>();
@@ -51,7 +54,7 @@ public sealed class ProductCatalogWalEngine : IDisposable
                 if (!ReadExact(header, validLength))
                     break;
                 var payloadLength = BinaryPrimitives.ReadUInt32BigEndian(header);
-                if (payloadLength is < FixedPayloadLength or > ProtocolFrame.MaximumPayloadLength ||
+                if (payloadLength is < PreviousFixedPayloadLength or > ProtocolFrame.MaximumPayloadLength ||
                     validLength + HeaderLength + payloadLength + TrailerLength > fileLength)
                     break;
 
@@ -116,16 +119,22 @@ public sealed class ProductCatalogWalEngine : IDisposable
         {
             if (product.SkuId <= _lastSkuId)
                 throw new InvalidOperationException($"SKU {product.SkuId} is not newer than the catalog WAL.");
-            var descriptor = GetFileDescriptor();
+            var descriptor = OperatingSystem.IsWindows() ? 0 : GetFileDescriptor();
             var startedAt = Stopwatch.GetTimestamp();
-            using (PosixFileLock.Acquire(descriptor))
+            using (PosixFileLock.Acquire(_handle, _path))
             {
                 var offset = RandomAccess.GetLength(_handle);
                 RandomAccess.Write(_handle, bytes, offset);
                 FlushFile();
             }
             _lastSkuId = product.SkuId;
-            Telemetry?.Invoke($"flock(fd={descriptor}, LOCK_EX) -> catalog append({bytes.Length}B) -> fsync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> flock(fd={descriptor}, LOCK_UN).");
+            var lockDescription = OperatingSystem.IsWindows()
+                ? "Windows file lock"
+                : $"flock(fd={descriptor}, LOCK_EX)";
+            var unlockDescription = OperatingSystem.IsWindows()
+                ? "unlock"
+                : $"flock(fd={descriptor}, LOCK_UN)";
+            Telemetry?.Invoke($"{lockDescription} -> catalog append({bytes.Length}B) -> fsync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> {unlockDescription}.");
         }
         finally
         {
@@ -147,7 +156,8 @@ public sealed class ProductCatalogWalEngine : IDisposable
         ArgumentNullException.ThrowIfNull(product);
         if (product.SkuId == 0 || string.IsNullOrWhiteSpace(product.Name) ||
             string.IsNullOrWhiteSpace(product.Category) || product.PriceCents <= 0 ||
-            product.BranchOneAllocation < 0 || product.BranchTwoAllocation < 0 || product.HqReserve < 0)
+            product.BranchOneAllocation < 0 || product.BranchTwoAllocation < 0 ||
+            product.BranchThreeAllocation < 0 || product.HqReserve < 0)
             throw new ArgumentException("Product fields must be valid and stock allocations cannot be negative.", nameof(product));
 
         var name = StrictUtf8.GetBytes(product.Name);
@@ -161,9 +171,10 @@ public sealed class ProductCatalogWalEngine : IDisposable
         BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(4, 8), product.PriceCents);
         BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(12, 4), product.BranchOneAllocation);
         BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(16, 4), product.BranchTwoAllocation);
-        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(20, 4), product.HqReserve);
-        BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(24, 2), checked((ushort)name.Length));
-        BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(26, 2), checked((ushort)category.Length));
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(20, 4), product.BranchThreeAllocation);
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(24, 4), product.HqReserve);
+        BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(28, 2), checked((ushort)name.Length));
+        BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(30, 2), checked((ushort)category.Length));
         name.CopyTo(payload, FixedPayloadLength);
         category.CopyTo(payload, FixedPayloadLength + name.Length);
         return payload;
@@ -171,28 +182,41 @@ public sealed class ProductCatalogWalEngine : IDisposable
 
     private static ProductDefinition Decode(ReadOnlySpan<byte> payload)
     {
-        if (payload.Length < FixedPayloadLength)
+        if (payload.Length < PreviousFixedPayloadLength)
             throw new InvalidDataException("Catalog WAL product record is truncated.");
-        var nameLength = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(24, 2));
-        var categoryLength = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(26, 2));
-        if (FixedPayloadLength + nameLength + categoryLength != payload.Length)
+        var currentNameLength = payload.Length >= FixedPayloadLength
+            ? BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(28, 2))
+            : 0;
+        var currentCategoryLength = payload.Length >= FixedPayloadLength
+            ? BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(30, 2))
+            : 0;
+        var isCurrentVersion = payload.Length >= FixedPayloadLength &&
+                               FixedPayloadLength + currentNameLength + currentCategoryLength == payload.Length;
+        var fixedLength = isCurrentVersion ? FixedPayloadLength : PreviousFixedPayloadLength;
+        var nameOffset = isCurrentVersion ? 28 : 24;
+        var categoryOffset = isCurrentVersion ? 30 : 26;
+        var nameLength = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(nameOffset, 2));
+        var categoryLength = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(categoryOffset, 2));
+        if (fixedLength + nameLength + categoryLength != payload.Length)
             throw new InvalidDataException("Catalog WAL product text lengths are invalid.");
 
         try
         {
-            var name = StrictUtf8.GetString(payload.Slice(FixedPayloadLength, nameLength));
-            var category = StrictUtf8.GetString(payload.Slice(FixedPayloadLength + nameLength, categoryLength));
+            var name = StrictUtf8.GetString(payload.Slice(fixedLength, nameLength));
+            var category = StrictUtf8.GetString(payload.Slice(fixedLength + nameLength, categoryLength));
             var product = new ProductDefinition(
                 BinaryPrimitives.ReadUInt32BigEndian(payload[..4]),
                 name,
                 BinaryPrimitives.ReadInt64BigEndian(payload.Slice(4, 8)),
                 BinaryPrimitives.ReadInt32BigEndian(payload.Slice(12, 4)),
                 BinaryPrimitives.ReadInt32BigEndian(payload.Slice(16, 4)),
-                BinaryPrimitives.ReadInt32BigEndian(payload.Slice(20, 4)),
+                isCurrentVersion ? BinaryPrimitives.ReadInt32BigEndian(payload.Slice(20, 4)) : 0,
+                BinaryPrimitives.ReadInt32BigEndian(payload.Slice(isCurrentVersion ? 24 : 20, 4)),
                 category);
             if (product.SkuId == 0 || string.IsNullOrWhiteSpace(product.Name) ||
                 string.IsNullOrWhiteSpace(product.Category) || product.PriceCents <= 0 ||
-                product.BranchOneAllocation < 0 || product.BranchTwoAllocation < 0 || product.HqReserve < 0)
+                product.BranchOneAllocation < 0 || product.BranchTwoAllocation < 0 ||
+                product.BranchThreeAllocation < 0 || product.HqReserve < 0)
                 throw new InvalidDataException("Catalog WAL product fields are invalid.");
             return product;
         }
@@ -219,8 +243,14 @@ public sealed class ProductCatalogWalEngine : IDisposable
 
     private void FlushFile()
     {
-        if (PosixNative.fsync(GetFileDescriptor()) != 0)
-            throw new IOException($"fsync(fd={GetFileDescriptor()}) failed with errno {Marshal.GetLastPInvokeError()}.");
+        if (OperatingSystem.IsWindows())
+        {
+            RandomAccess.FlushToDisk(_handle);
+            return;
+        }
+        var descriptor = GetFileDescriptor();
+        if (PosixNative.fsync(descriptor) != 0)
+            throw new IOException($"fsync(fd={descriptor}) failed with errno {Marshal.GetLastPInvokeError()}.");
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);

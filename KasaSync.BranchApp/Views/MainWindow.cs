@@ -262,12 +262,8 @@ public sealed partial class MainWindow : Window
         SetTelemetry(snapshot.Telemetry);
 
         var inventoryKey = string.Join('|', snapshot.Inventory.Select(stock =>
-<<<<<<< HEAD
             $"{stock.Product.SkuId}:{stock.BranchOne}:{stock.BranchTwo}:{stock.BranchThree}:{stock.HqReserve}"));
-=======
-            $"{stock.Product.SkuId}:{stock.BranchOne}:{stock.BranchTwo}:{stock.HqReserve}"));
         _viewModel.UpdateCartAvailability(snapshot.Inventory, (uint)(_branch.SelectedIndex + 1));
->>>>>>> origin/main
         if (inventoryKey != _lastInventoryKey)
         {
             _lastInventoryKey = inventoryKey;

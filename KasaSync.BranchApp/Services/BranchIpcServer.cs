@@ -20,13 +20,8 @@ internal sealed class BranchIpcServer : IAsyncDisposable
     private Task? _acceptTask;
     private long _nextHandlerId;
 
-<<<<<<< HEAD
     public BranchIpcServer(string path, uint branchId, Func<BranchSnapshot> getSnapshot,
-        Func<uint, CancellationToken, Task<BranchSale>> confirm, Action<string> log)
-=======
-    public BranchIpcServer(string path, Func<BranchSnapshot> getSnapshot,
         Func<uint, CancellationToken, Task<BranchSaleRecord>> confirm, Action<string> log)
->>>>>>> origin/main
     {
         _path = path;
         _pipeName = $"KasaSync.Branch.{branchId}";

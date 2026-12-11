@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using KasaSync.Core.Properties;
 
 namespace KasaSync.Core.Inventory;
@@ -16,8 +17,7 @@ public sealed class InventoryEngine : IDisposable
     private const int CategoryCapacity = 64;
     private const int NameOffset = 40;
     private const int CategoryOffset = NameOffset + NameCapacity;
-    private const int PreviousRecordSize = CategoryOffset + CategoryCapacity;
-    private const int RecordSize = PreviousRecordSize + 4;
+    private const int RecordSize = CategoryOffset + CategoryCapacity;
     private const int LegacyHeaderSize = 8;
     private const int LegacyRecordSize = 16;
     private const int BranchThreeRecordSize = 4;
@@ -28,6 +28,7 @@ public sealed class InventoryEngine : IDisposable
     private readonly object _gate = new();
     private readonly MemoryMappedFile _mapping;
     private readonly MemoryMappedViewAccessor _view;
+    private readonly SafeFileHandle _flushHandle;
     private readonly List<ProductDefinition> _products;
     private readonly Dictionary<uint, int> _productIndexes;
     private bool _disposed;
@@ -59,7 +60,7 @@ public sealed class InventoryEngine : IDisposable
             .ToDictionary(item => item.SkuId, item => item.index);
 
         var capacity = HeaderSize + (long)MaximumProductCount * RecordSize +
-                       (long)MaximumProductCount * BranchThreeRecordSize;
+                       (long)MaximumProductCount * BranchThreeRecordSize * 2;
         using (var file = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
         {
             if (file.Length != capacity)
@@ -68,6 +69,7 @@ public sealed class InventoryEngine : IDisposable
 
         _mapping = MemoryMappedFile.CreateFromFile(_path, FileMode.Open, null, capacity, MemoryMappedFileAccess.ReadWrite);
         _view = _mapping.CreateViewAccessor(0, capacity, MemoryMappedFileAccess.ReadWrite);
+        _flushHandle = File.OpenHandle(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
 
         var currentBySku = existingRecords?.ToDictionary(record => record.Product.SkuId)
                            ?? new Dictionary<uint, InventoryRecord>();
@@ -277,6 +279,7 @@ public sealed class InventoryEngine : IDisposable
         finally
         {
             _disposed = true;
+            _flushHandle.Dispose();
             _view.Dispose();
             _mapping.Dispose();
         }
@@ -308,7 +311,7 @@ public sealed class InventoryEngine : IDisposable
         WriteUInt16(offset + 38, checked((ushort)category.Length));
         _view.WriteArray(offset + NameOffset, name, 0, name.Length);
         _view.WriteArray(offset + CategoryOffset, category, 0, category.Length);
-        WriteInt32(offset + PreviousRecordSize, product.BranchThreeAllocation);
+        WriteInt32(BranchThreeAllocationOffset(index), product.BranchThreeAllocation);
         WriteInt32(BranchThreeOffset(index), branchThree);
     }
 
@@ -351,7 +354,7 @@ public sealed class InventoryEngine : IDisposable
         var version = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(4, 4));
         var recordSize = version switch
         {
-            PreviousFileVersion => PreviousRecordSize,
+            PreviousFileVersion => RecordSize,
             FileVersion => RecordSize,
             _ => 0
         };
@@ -360,7 +363,7 @@ public sealed class InventoryEngine : IDisposable
         var count = BinaryPrimitives.ReadUInt32BigEndian(header.Slice(8, 4));
         var requiredLength = version == FileVersion
             ? HeaderSize + (long)MaximumProductCount * RecordSize +
-              (long)MaximumProductCount * BranchThreeRecordSize
+              (long)MaximumProductCount * BranchThreeRecordSize * 2
             : HeaderSize + (long)count * recordSize;
         if (count > MaximumProductCount || file.Length < requiredLength)
             throw new InvalidDataException("Memory-mapped inventory catalog header is invalid.");
@@ -383,9 +386,7 @@ public sealed class InventoryEngine : IDisposable
                     BinaryPrimitives.ReadInt64BigEndian(bytes.AsSpan(4, 8)),
                     BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(12, 4)),
                     BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16, 4)),
-                    version == FileVersion
-                        ? BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(PreviousRecordSize, 4))
-                        : 0,
+                    0,
                     BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20, 4)),
                     StrictUtf8.GetString(bytes.AsSpan(CategoryOffset, categoryLength)));
                 ValidateProduct(product);
@@ -403,17 +404,25 @@ public sealed class InventoryEngine : IDisposable
         }
         if (version == FileVersion)
         {
-            var branchThreeStockOffset = HeaderSize + (long)MaximumProductCount * RecordSize;
-            Span<byte> stockBytes = stackalloc byte[BranchThreeRecordSize];
+            Span<byte> branchThreeBytes = stackalloc byte[BranchThreeRecordSize];
             for (var index = 0; index < records.Count; index++)
             {
-                file.Position = branchThreeStockOffset + (long)index * BranchThreeRecordSize;
-                if (!ReadExact(file, stockBytes))
+                file.Position = BranchThreeAllocationOffset(index);
+                if (!ReadExact(file, branchThreeBytes))
+                    throw new InvalidDataException("Memory-mapped Branch 3 allocation table is truncated.");
+                var branchThreeAllocation = BinaryPrimitives.ReadInt32BigEndian(branchThreeBytes);
+                if (branchThreeAllocation < 0)
+                    throw new InvalidDataException("Memory-mapped Branch 3 allocations cannot be negative.");
+                file.Position = BranchThreeOffset(index);
+                if (!ReadExact(file, branchThreeBytes))
                     throw new InvalidDataException("Memory-mapped Branch 3 stock table is truncated.");
-                var branchThree = BinaryPrimitives.ReadInt32BigEndian(stockBytes);
+                var branchThree = BinaryPrimitives.ReadInt32BigEndian(branchThreeBytes);
                 if (branchThree < 0)
                     throw new InvalidDataException("Memory-mapped Branch 3 stock levels cannot be negative.");
-                records[index] = records[index] with { BranchThree = branchThree };
+                var record = records[index];
+                var product = record.Product with { BranchThreeAllocation = branchThreeAllocation };
+                ValidateProduct(product);
+                records[index] = record with { Product = product, BranchThree = branchThree };
             }
         }
         return records;
@@ -487,23 +496,32 @@ public sealed class InventoryEngine : IDisposable
     {
         var startedAt = Stopwatch.GetTimestamp();
         _view.Flush();
-        unsafe
+        var flushOperation = "msync(MS_SYNC)";
+        if (OperatingSystem.IsWindows())
         {
-            byte* pointer = null;
-            _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-            try
+            RandomAccess.FlushToDisk(_flushHandle);
+            flushOperation = "FlushToDisk()";
+        }
+        else
+        {
+            unsafe
             {
-                var address = pointer + _view.PointerOffset;
-                if (PosixNative.msync(address, checked((nuint)_view.Capacity), PosixNative.Sync) != 0)
-                    throw new IOException($"msync(inventory.dat) failed with errno {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}.");
-            }
-            finally
-            {
-                _view.SafeMemoryMappedViewHandle.ReleasePointer();
+                byte* pointer = null;
+                _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+                try
+                {
+                    var address = pointer + _view.PointerOffset;
+                    if (PosixNative.msync(address, checked((nuint)_view.Capacity), PosixNative.Sync) != 0)
+                        throw new IOException($"msync(inventory.dat) failed with errno {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}.");
+                }
+                finally
+                {
+                    _view.SafeMemoryMappedViewHandle.ReleasePointer();
+                }
             }
         }
         LastFlushUtc = DateTimeOffset.UtcNow;
-        Telemetry?.Invoke($"MemoryMappedViewAccessor.Flush() + msync(MS_SYNC) {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms.");
+        Telemetry?.Invoke($"MemoryMappedViewAccessor.Flush() + {flushOperation} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms.");
     }
 
     private uint ReadUInt32(long offset)
@@ -546,6 +564,13 @@ public sealed class InventoryEngine : IDisposable
     }
 
     private long Offset(int index) => HeaderSize + (long)index * RecordSize;
+
+    private static long BranchThreeAllocationOffset(int index) =>
+        HeaderSize + (long)MaximumProductCount * RecordSize + (long)index * BranchThreeRecordSize;
+
+    private static long BranchThreeOffset(int index) =>
+        HeaderSize + (long)MaximumProductCount * RecordSize +
+        (long)MaximumProductCount * BranchThreeRecordSize + (long)index * BranchThreeRecordSize;
 
     private long OffsetForSku(uint skuId) =>
         _productIndexes.TryGetValue(skuId, out var index)

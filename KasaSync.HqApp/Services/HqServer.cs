@@ -187,7 +187,7 @@ public sealed class HqServer : IDisposable
                 Encoding.UTF8.GetByteCount(productCategory) > 64)
                 throw new ArgumentOutOfRangeException(nameof(name), "Product name and category must fit the catalog fields.");
             product = new ProductDefinition(skuId, productName, priceCents,
-                branchOne, branchTwo, reserve, productCategory);
+                branchOne, branchTwo, 0, reserve, productCategory);
             await _catalogWal.AppendAsync(product, cancellationToken).ConfigureAwait(false);
             _inventory.AddProduct(product);
             Log($"New SKU {product.SkuId} ({product.Name}) committed to catalog WAL and mmap.");
