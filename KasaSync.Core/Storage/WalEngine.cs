@@ -190,7 +190,7 @@ public sealed class WalEngine : IDisposable
             record.PaymentReference.Length > 10)
             throw new ArgumentException("Invalid WAL record fields.", nameof(record));
 
-        if (record.Event is WalEvent.Sale or WalEvent.Confirm or WalEvent.Replenish)
+        if (record.Event is WalEvent.Sale or WalEvent.Confirm or WalEvent.Replenish or WalEvent.ReservedSale)
         {
             if (record.Quantity <= 0 || record.SkuId == 0)
                 throw new ArgumentException("WAL transaction records require a valid SKU and positive quantity.", nameof(record));
@@ -199,8 +199,11 @@ public sealed class WalEngine : IDisposable
         {
             throw new ArgumentException("WAL acknowledgement records require a sequence and no quantity.", nameof(record));
         }
-        if ((record.Event is WalEvent.Sale or WalEvent.Confirm) && record.SequenceNumber == 0)
+        if ((record.Event is WalEvent.Sale or WalEvent.Confirm or WalEvent.ReservedSale) && record.SequenceNumber == 0)
             throw new ArgumentException("WAL sale records require a non-zero sequence number.", nameof(record));
+        if (record.Event == WalEvent.ReservedSale &&
+            (record.PaymentMode != PaymentMode.MpesaSimulated || record.Status != TransactionStatus.PendingPayment))
+            throw new ArgumentException("Reserved sale records must represent pending M-Pesa payments.", nameof(record));
     }
 
     private FileLock AcquireFileLock()

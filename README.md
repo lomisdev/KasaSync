@@ -61,7 +61,7 @@ dotnet build KasaSync.sln
    ```
 
 3. In the header, select Branch 1 or 2, replace the HQ host with Laptop 1's LAN IPv4 address, keep port `9050`, and click **Connect to HQ**.
-4. Add products to the cart and check out with Cash or simulated M-Pesa. Toggle M-Pesa between **Simulate Confirmed** and **Simulate Pending**; pending payment does not decrement local stock until confirmed.
+4. Add products to the cart and check out with Cash or simulated M-Pesa. Each checkout is committed to the local WAL and decrements branch stock before any HQ response is needed. Toggle M-Pesa between **Simulate Confirmed** and **Simulate Pending**; pending payments reserve local stock immediately and are replayed to HQ after local confirmation.
 5. Toggle the connection off, disconnect Wi-Fi, or stop HQ to demonstrate local sales and queue replay after reconnect.
 
 The two applications keep their data under `~/.local/share/KasaSync/`. Branch IPC listens at `/tmp/kasasync_branch.sock` with owner-only permissions:
@@ -83,7 +83,11 @@ python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/tmp/kasa
 - Inventory is a fixed-record `inventory.dat` memory map. Stock changes flush the accessor and call `msync(MS_SYNC)`. On startup, HQ and each branch rebuild the map from the seed allocations and committed WAL events so a crash between ledger append and mmap flush is reconciled.
 - The TCP frame header is 16 bytes (`KS`, version, type, payload length, branch ID, sequence number), followed by payload and CRC32. The socket helpers loop until the exact frame bytes have been sent or received.
 - HQ durably records `(BranchId, SeqNum)` sales before acknowledging them. Replays of a committed key receive an ACK without a second stock deduction.
+- Branch checkouts update the local WAL and memory-mapped stock immediately. A bounded replay signal wakes the TCP worker to send confirmed, unacknowledged sales in sequence order; socket writes and ACKs never gate a local checkout.
+- Pending simulated M-Pesa checkouts use a distinct WAL event to reserve stock at checkout while remaining ineligible for HQ replay until confirmed. Recovery preserves this behavior and supports older WALs where pending sales were not reserved.
+- Branch revenue reports locally committed gross sales, including pending M-Pesa orders; HQ revenue is recorded after payment confirmation and the sale is replayed.
 - After replay drains, branches request an HQ stock snapshot. Allocation increases are recorded in the branch WAL before local mmap changes; the branch also refreshes snapshots periodically while online.
+- A stock snapshot is ignored while any local sale remains unacknowledged, preventing older HQ stock from restoring units already sold offline.
 - Payment is simulated only. No external M-Pesa or other payment API is contacted.
 - The branch **Simulate Crash** action exits immediately with status 1; restart the app to watch WAL recovery. For a real forced-termination exercise, use `kill -9 <branch-app-pid>` from another terminal.
 

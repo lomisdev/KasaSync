@@ -126,11 +126,12 @@ public sealed partial class MainWindow : Window
             {
                 await _agent.CreateSaleAsync(skuId, quantity, mode, confirmed);
                 _cart.Remove(skuId);
+                RefreshSnapshot();
             }
-            RefreshSnapshot();
         }
         catch (Exception exception)
         {
+            RefreshSnapshot();
             AppendLog($"Checkout failed: {exception.Message}");
         }
     }

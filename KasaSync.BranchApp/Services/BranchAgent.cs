@@ -21,6 +21,8 @@ public sealed class BranchAgent : IAsyncDisposable
     private readonly InventoryEngine _inventory;
     private readonly SemaphoreSlim _localGate = new(1, 1);
     private readonly SemaphoreSlim _sendGate = new(1, 1);
+    private readonly SemaphoreSlim _replaySignal = new(0, 1);
+    private readonly object _replaySignalGate = new();
     private readonly ConcurrentQueue<string> _telemetry = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly object _stateGate = new();
@@ -81,25 +83,40 @@ public sealed class BranchAgent : IAsyncDisposable
             var status = paymentMode == PaymentMode.Cash || simulateConfirmed
                 ? TransactionStatus.Confirmed
                 : TransactionStatus.PendingPayment;
-            if (status == TransactionStatus.Confirmed && _inventory.GetBranchStock(skuId, _branchId) < quantity)
+            if (_inventory.GetBranchStock(skuId, _branchId) < quantity)
                 throw new InvalidOperationException("Insufficient stock in this branch's allocation.");
 
             uint sequence;
             lock (_stateGate)
-                sequence = checked(++_highestSequence);
+                sequence = checked(_highestSequence + 1);
             var reference = paymentMode == PaymentMode.MpesaSimulated ? CreateMpesaReference() : string.Empty;
             var sale = new BranchSale(sequence, product.Name, quantity, checked(product.PriceCents * quantity), paymentMode, status, reference);
-            var record = new WalRecord(WalEvent.Sale, _branchId, sequence, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            var record = new WalRecord(
+                status == TransactionStatus.PendingPayment ? WalEvent.ReservedSale : WalEvent.Sale,
+                _branchId, sequence, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 skuId, quantity, product.PriceCents, paymentMode, status, reference);
-            await _wal.AppendAsync(record, cancellationToken).ConfigureAwait(false);
-            if (status == TransactionStatus.Confirmed && !_inventory.TryAdjustBranchStock(skuId, _branchId, -quantity))
-                throw new InvalidOperationException("Branch stock changed while committing the sale.");
-            lock (_stateGate)
+            var walAppended = false;
+            try
             {
-                _walRecordCount++;
-                _sales.Add(sequence, sale);
+                await _wal.AppendAsync(record, cancellationToken).ConfigureAwait(false);
+                walAppended = true;
+                if (!_inventory.TryAdjustBranchStock(skuId, _branchId, -quantity))
+                    throw new InvalidOperationException("Branch stock changed while committing the sale.");
             }
-            Log($"Local sale seq={sequence} recorded with status {status}.");
+            finally
+            {
+                if (walAppended)
+                {
+                    lock (_stateGate)
+                    {
+                        _highestSequence = sequence;
+                        _walRecordCount++;
+                        _sales.Add(sequence, sale);
+                    }
+                    SignalReplay();
+                    Log($"Local sale seq={sequence} recorded with status {status}.");
+                }
+            }
             return sale;
         }
         finally
@@ -120,24 +137,39 @@ public sealed class BranchAgent : IAsyncDisposable
                     throw new InvalidOperationException($"Transaction {sequenceNumber} is not awaiting payment confirmation.");
             }
             var recovery = await _wal.RecoverAsync(cancellationToken).ConfigureAwait(false);
-            var original = recovery.Records.Last(record => record.Event == WalEvent.Sale && record.SequenceNumber == sequenceNumber);
-            if (_inventory.GetBranchStock(original.SkuId, _branchId) < original.Quantity)
+            var original = recovery.Records.Last(record =>
+                (record.Event is WalEvent.Sale or WalEvent.ReservedSale) &&
+                record.SequenceNumber == sequenceNumber);
+            var needsStockDeduction = original.Event == WalEvent.Sale;
+            if (needsStockDeduction && _inventory.GetBranchStock(original.SkuId, _branchId) < original.Quantity)
                 throw new InvalidOperationException("Insufficient branch stock to confirm this sale.");
             var confirmed = existing with { Status = TransactionStatus.Confirmed };
-            await _wal.AppendAsync(original with
+            var walAppended = false;
+            try
             {
-                Event = WalEvent.Confirm,
-                TimestampUnixMilliseconds = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                Status = TransactionStatus.Confirmed
-            }, cancellationToken).ConfigureAwait(false);
-            if (!_inventory.TryAdjustBranchStock(original.SkuId, _branchId, -original.Quantity))
-                throw new InvalidOperationException("Branch stock changed while confirming the sale.");
-            lock (_stateGate)
-            {
-                _walRecordCount++;
-                _sales[sequenceNumber] = confirmed;
+                await _wal.AppendAsync(original with
+                {
+                    Event = WalEvent.Confirm,
+                    TimestampUnixMilliseconds = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    Status = TransactionStatus.Confirmed
+                }, cancellationToken).ConfigureAwait(false);
+                walAppended = true;
+                if (needsStockDeduction && !_inventory.TryAdjustBranchStock(original.SkuId, _branchId, -original.Quantity))
+                    throw new InvalidOperationException("Branch stock changed while confirming the sale.");
             }
-            Log($"M-Pesa {existing.PaymentReference} confirmed; local allocation deducted and queued for replay.");
+            finally
+            {
+                if (walAppended)
+                {
+                    lock (_stateGate)
+                    {
+                        _walRecordCount++;
+                        _sales[sequenceNumber] = confirmed;
+                    }
+                    SignalReplay();
+                }
+            }
+            Log($"M-Pesa {existing.PaymentReference} confirmed; local allocation queued for replay.");
             return confirmed;
         }
         finally
@@ -187,14 +219,14 @@ public sealed class BranchAgent : IAsyncDisposable
         lock (_stateGate)
         {
             sales = _sales.Values.OrderByDescending(sale => sale.SequenceNumber).ToArray();
-            pendingReplay = sales.Count(sale => sale.Status == TransactionStatus.Confirmed && !_acked.Contains(sale.SequenceNumber));
+            pendingReplay = sales.Count(sale => !_acked.Contains(sale.SequenceNumber));
             highestSequence = _highestSequence;
             highestAcked = _highestAcked;
             walRecordCount = _walRecordCount;
             connectionEnabled = _connectionEnabled;
             state = _state;
         }
-        var revenue = sales.Where(sale => sale.Status == TransactionStatus.Confirmed).Sum(sale => sale.TotalCents);
+        var revenue = sales.Sum(sale => sale.TotalCents);
         return new BranchSnapshot(
             state,
             connectionEnabled,
@@ -217,9 +249,12 @@ public sealed class BranchAgent : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
-            return;
-        _disposed = true;
+        lock (_replaySignalGate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+        }
         _stop.Cancel();
         DetachSocket();
         if (_connectionTask is not null)
@@ -238,6 +273,8 @@ public sealed class BranchAgent : IAsyncDisposable
         _inventory.Dispose();
         _wal.Dispose();
         _sendGate.Dispose();
+        lock (_replaySignalGate)
+            _replaySignal.Dispose();
         _localGate.Dispose();
         _stop.Dispose();
         Log("Shutdown complete; WAL and mmap flushed, active sockets closed.");
@@ -259,20 +296,22 @@ public sealed class BranchAgent : IAsyncDisposable
             switch (record.Event)
             {
                 case WalEvent.Sale:
+                case WalEvent.ReservedSale:
                     _highestSequence = Math.Max(_highestSequence, record.SequenceNumber);
                     recordBySequence[record.SequenceNumber] = record;
                     _sales[record.SequenceNumber] = ToSale(record);
-                    if (record.Status == TransactionStatus.Confirmed &&
+                    if ((record.Event == WalEvent.ReservedSale || record.Status == TransactionStatus.Confirmed) &&
                         !_inventory.TryAdjustBranchStock(record.SkuId, _branchId, -record.Quantity))
                         throw new InvalidDataException($"Branch WAL contains an oversold allocation at sequence {record.SequenceNumber}.");
                     break;
                 case WalEvent.Confirm:
                     if (!recordBySequence.TryGetValue(record.SequenceNumber, out var original))
                         throw new InvalidDataException($"WAL confirmation has no sale record for sequence {record.SequenceNumber}.");
+                    if (original.Event == WalEvent.Sale && original.Status == TransactionStatus.PendingPayment &&
+                        !_inventory.TryAdjustBranchStock(original.SkuId, _branchId, -original.Quantity))
+                        throw new InvalidDataException($"Branch WAL contains an oversold allocation at sequence {record.SequenceNumber}.");
                     recordBySequence[record.SequenceNumber] = original with { Status = TransactionStatus.Confirmed };
                     _sales[record.SequenceNumber] = ToSale(record) with { Status = TransactionStatus.Confirmed };
-                    if (!_inventory.TryAdjustBranchStock(original.SkuId, _branchId, -original.Quantity))
-                        throw new InvalidDataException($"Branch WAL contains an oversold allocation at sequence {record.SequenceNumber}.");
                     break;
                 case WalEvent.Replenish:
                     _inventory.Replenish(record.SkuId, _branchId, record.Quantity);
@@ -377,6 +416,7 @@ public sealed class BranchAgent : IAsyncDisposable
                     _acked.Add(frame.SequenceNumber);
                     _highestAcked = Math.Max(_highestAcked, frame.SequenceNumber);
                 }
+                SignalReplay();
                 Log($"ACK seq={frame.SequenceNumber} persisted to local WAL.");
             }
             else if (frame.Type == MessageType.StockNack)
@@ -407,11 +447,11 @@ public sealed class BranchAgent : IAsyncDisposable
 
     private async Task ReplayLoopAsync(Socket socket, CancellationToken cancellationToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
         var snapshotRequested = false;
         var nextSnapshotAt = DateTimeOffset.MinValue;
-        do
+        while (!cancellationToken.IsCancellationRequested)
         {
+            await _replaySignal.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
             if (snapshotRequested && !IsSyncInProgress())
             {
                 snapshotRequested = false;
@@ -429,14 +469,14 @@ public sealed class BranchAgent : IAsyncDisposable
                         record.PaymentMode, record.PaymentReference).Encode()), cancellationToken).ConfigureAwait(false);
                 Log($"SALE_TX sent seq={sale.SequenceNumber}; durable replay record preserved.");
             }
-            if (pending.Length == 0 && !snapshotRequested &&
+            if (pending.Length == 0 && GetPendingLocalSalesCount() == 0 && !snapshotRequested &&
                 (IsSyncInProgress() || DateTimeOffset.UtcNow >= nextSnapshotAt))
             {
                 await _localGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 var requestSnapshot = false;
                 try
                 {
-                    if (GetUnackedSales().Length == 0)
+                    if (GetUnackedSales().Length == 0 && GetPendingLocalSalesCount() == 0)
                     {
                         requestSnapshot = BeginSyncBarrier(socket);
                     }
@@ -453,7 +493,7 @@ public sealed class BranchAgent : IAsyncDisposable
                     Log("STOCK_SNAPSHOT requested after replay queue drained.");
                 }
             }
-        } while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false));
+        }
     }
 
     private async Task ApplyStockSnapshotAsync(Socket socket, byte[] payload, CancellationToken cancellationToken)
@@ -466,6 +506,13 @@ public sealed class BranchAgent : IAsyncDisposable
         {
             if (!IsCurrentSocket(socket))
                 return;
+            var pendingLocalSales = GetPendingLocalSalesCount();
+            if (pendingLocalSales > 0)
+            {
+                Log($"Ignored stale STOCK_SNAPSHOT while {pendingLocalSales} local WAL sale(s) remain unacknowledged.");
+                CompleteSyncBarrier(socket);
+                return;
+            }
             foreach (var entry in snapshot)
             {
                 var current = _inventory.GetBranchStock(entry.SkuId, _branchId);
@@ -513,27 +560,14 @@ public sealed class BranchAgent : IAsyncDisposable
                 .OrderBy(sale => sale.SequenceNumber).ToArray();
     }
 
-    private async Task AcquireLocalGateAsync(CancellationToken cancellationToken)
+    private int GetPendingLocalSalesCount()
     {
-        while (true)
-        {
-            Task? barrier;
-            lock (_stateGate)
-                barrier = _connectionEnabled ? _syncBarrier?.Task : null;
-            if (barrier is not null)
-                await barrier.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            await _localGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            lock (_stateGate)
-            {
-                barrier = _connectionEnabled ? _syncBarrier?.Task : null;
-                if (barrier is null)
-                    return;
-            }
-            _localGate.Release();
-            await barrier.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
+        lock (_stateGate)
+            return _sales.Values.Count(sale => !_acked.Contains(sale.SequenceNumber));
     }
+
+    private Task AcquireLocalGateAsync(CancellationToken cancellationToken) =>
+        _localGate.WaitAsync(cancellationToken);
 
     private bool AttachSocket(Socket socket)
     {
@@ -544,9 +578,10 @@ public sealed class BranchAgent : IAsyncDisposable
                 return false;
             previousBarrier = _syncBarrier;
             _socket = socket;
-            _syncBarrier = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _syncBarrier = null;
         }
         previousBarrier?.TrySetResult(true);
+        SignalReplay();
         return true;
     }
 
@@ -613,7 +648,17 @@ public sealed class BranchAgent : IAsyncDisposable
     private WalRecord ReadSaleRecord(uint sequence)
     {
         var records = _wal.RecoverAsync().GetAwaiter().GetResult().Records;
-        return records.Last(record => record.Event == WalEvent.Sale && record.SequenceNumber == sequence);
+        return records.Last(record =>
+            (record.Event is WalEvent.Sale or WalEvent.ReservedSale) && record.SequenceNumber == sequence);
+    }
+
+    private void SignalReplay()
+    {
+        lock (_replaySignalGate)
+        {
+            if (!_disposed && _replaySignal.CurrentCount == 0)
+                _replaySignal.Release();
+        }
     }
 
     private static BranchSale ToSale(WalRecord record) => new(
