@@ -1,6 +1,8 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:viewModels="using:KasaSync.BranchApp.ViewModels"
+        xmlns:records="using:KasaSync.Core.Storage"
+        xmlns:protocol="using:KasaSync.Core.Protocol"
         x:Class="KasaSync.BranchApp.Views.MainWindow"
         x:DataType="viewModels:BranchMainViewModel"
         Title="KasaSync POS"
@@ -54,12 +56,7 @@
     </Style>
   </Window.Styles>
 
-  <Grid RowSpacing="12" Margin="16">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto" />
-      <RowDefinition Height="*" />
-      <RowDefinition Height="Auto" />
-    </Grid.RowDefinitions>
+  <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12" Margin="16">
     <Border Grid.Row="0" Classes="surface" Padding="14,10">
       <Grid ColumnDefinitions="Auto,*" ColumnSpacing="18">
         <StackPanel Spacing="2" VerticalAlignment="Center">
@@ -96,84 +93,334 @@
       </Grid>
     </Border>
 
-    <Grid Grid.Row="1" ColumnDefinitions="1.6*,1*" ColumnSpacing="12">
-      <Border Grid.Column="0" Classes="surface" Padding="14">
-        <Grid RowDefinitions="Auto,*" RowSpacing="10">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock Text="PRODUCT CATALOG" Classes="eyebrow" />
-              <TextBlock Text="Select an item to add it to the order" Classes="muted" />
-            </StackPanel>
-            <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
-                    BorderThickness="1" CornerRadius="12" Padding="10,5"
-                    VerticalAlignment="Center">
-              <TextBlock Text="6 ACTIVE SKUs" Classes="eyebrow" />
-            </Border>
-          </Grid>
-          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                        HorizontalScrollBarVisibility="Disabled">
-            <Grid x:Name="_productGrid" ColumnDefinitions="*,*,*"
-                  RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10" />
-          </ScrollViewer>
-        </Grid>
-      </Border>
+    <Button x:Name="_memoBanner" Grid.Row="1" Content="{Binding MemoBannerText}"
+            IsVisible="{Binding HasUnreadMemos}" HorizontalAlignment="Stretch"
+            Background="#0C4A6E" BorderBrush="#0284C7" Foreground="#E0F2FE" />
 
-      <Border Grid.Column="1" Classes="surface" Padding="14">
-        <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="10">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Spacing="2">
-              <TextBlock Text="CURRENT ORDER TICKET" Classes="eyebrow" />
-              <TextBlock Text="Branch sale receipt" Classes="muted" />
-            </StackPanel>
-            <Button x:Name="_clearCart" Grid.Column="1" Content="Clear" Padding="12,7" />
-          </Grid>
-          <Border Grid.Row="1" Background="#0F172A" BorderBrush="#1F2937"
-                  BorderThickness="1" CornerRadius="8" Padding="12">
-            <ScrollViewer VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled">
-              <StackPanel x:Name="_cartView" Spacing="2" />
-            </ScrollViewer>
-          </Border>
-          <Border x:Name="_pendingPanel" Grid.Row="2" IsVisible="False"
-                  Background="#0F172A" BorderBrush="#1F2937" BorderThickness="1"
-                  CornerRadius="8" Padding="10">
-            <Grid RowDefinitions="Auto,*" RowSpacing="6">
-              <TextBlock Text="PENDING M-PESA CONFIRMATIONS" Classes="eyebrow" />
-              <ScrollViewer Grid.Row="1" MaxHeight="76" VerticalScrollBarVisibility="Auto">
-                <StackPanel x:Name="_pending" Spacing="3" />
+    <TabControl x:Name="_mainTabs" Grid.Row="2" SelectedIndex="0">
+      <TabItem Header="Checkout">
+        <Grid ColumnDefinitions="1.6*,1*" ColumnSpacing="12">
+          <Border Grid.Column="0" Classes="surface" Padding="14">
+            <Grid RowDefinitions="Auto,*" RowSpacing="10">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="PRODUCT CATALOG" Classes="eyebrow" />
+                  <TextBlock Text="Select an item to add it to the order" Classes="muted" />
+                </StackPanel>
+                <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
+                        BorderThickness="1" CornerRadius="12" Padding="10,5"
+                        VerticalAlignment="Center">
+                  <TextBlock Text="{Binding Products.Count, StringFormat='{}{0} ACTIVE SKUs'}"
+                             Classes="eyebrow" />
+                </Border>
+              </Grid>
+              <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Disabled">
+                <Grid x:Name="_productGrid" ColumnDefinitions="*,*,*"
+                      RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10" />
               </ScrollViewer>
             </Grid>
           </Border>
-          <StackPanel Grid.Row="3" Spacing="8">
-            <Border Background="#0F172A" BorderBrush="#1F2937" BorderThickness="1"
-                    CornerRadius="8" Padding="12,10">
+
+          <Border Grid.Column="1" Classes="surface" Padding="14">
+            <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="10">
               <Grid ColumnDefinitions="*,Auto">
                 <StackPanel Spacing="2">
-                  <TextBlock Text="TOTAL DUE" Classes="eyebrow" />
-                  <TextBlock Text="Amount payable" Classes="muted" />
+                  <TextBlock Text="CURRENT ORDER TICKET" Classes="eyebrow" />
+                  <TextBlock Text="Branch sale receipt" Classes="muted" />
                 </StackPanel>
-                <TextBlock x:Name="_cartTotal" Grid.Column="1" Text="KES 0.00"
-                           FontSize="22" FontWeight="Bold" FontFamily="JetBrains Mono, monospace"
-                           Foreground="#F8FAFC" VerticalAlignment="Center" />
+                <Button x:Name="_clearCart" Grid.Column="1" Content="Clear" Padding="12,7" />
+              </Grid>
+              <Border Grid.Row="1" Background="#0F172A" BorderBrush="#1F2937"
+                      BorderThickness="1" CornerRadius="8" Padding="12">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                  <Grid>
+                    <ItemsControl x:Name="_cartView" ItemsSource="{Binding CartItems}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="viewModels:CartItem">
+                          <Border BorderBrush="#1F2937" BorderThickness="0,0,0,1"
+                                  Padding="0,6">
+                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8"
+                                  MinHeight="42">
+                              <StackPanel Spacing="2">
+                                <TextBlock Text="{Binding Product.Name}" Foreground="#F8FAFC"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding LineTotalText}" Foreground="#CBD5E1"
+                                           FontSize="10" />
+                              </StackPanel>
+                              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4"
+                                          VerticalAlignment="Center">
+                                <Button Content="-" Command="{Binding $parent[Window].DataContext.DecrementCartItemCommand}"
+                                        CommandParameter="{Binding}" Width="28" MinWidth="28"
+                                        Height="28" Padding="0" FontSize="14" FontWeight="Bold"
+                                        HorizontalContentAlignment="Center"
+                                        VerticalContentAlignment="Center" />
+                                <Border Background="#0F172A" BorderBrush="#334155"
+                                        BorderThickness="1" CornerRadius="5" MinWidth="28"
+                                        Height="28" Padding="0">
+                                  <TextBlock Text="{Binding Quantity}" Foreground="#F8FAFC"
+                                             FontSize="12" FontWeight="Bold" HorizontalAlignment="Center"
+                                             VerticalAlignment="Center" />
+                                </Border>
+                                <Button Content="+" Command="{Binding $parent[Window].DataContext.IncrementCartItemCommand}"
+                                        CommandParameter="{Binding}" Width="28" MinWidth="28"
+                                        Height="28" Padding="0" FontSize="14" FontWeight="Bold"
+                                        HorizontalContentAlignment="Center"
+                                        VerticalContentAlignment="Center" />
+                              </StackPanel>
+                              <Button Grid.Column="2" Content="×"
+                                      Command="{Binding $parent[Window].DataContext.RemoveCartItemCommand}"
+                                      CommandParameter="{Binding}" Width="28" MinWidth="28"
+                                      Height="28" Padding="0" FontSize="14" FontWeight="Bold"
+                                      HorizontalContentAlignment="Center"
+                                      VerticalContentAlignment="Center"
+                                      Foreground="#FCA5A5" VerticalAlignment="Center" />
+                            </Grid>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock Text="No items yet. Select products to start a ticket."
+                               IsVisible="{Binding HasEmptyCart}" Classes="muted"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Grid>
+                </ScrollViewer>
+              </Border>
+              <Border x:Name="_pendingPanel" Grid.Row="2" IsVisible="False"
+                      Background="#0F172A" BorderBrush="#1F2937" BorderThickness="1"
+                      CornerRadius="8" Padding="10">
+                <Grid RowDefinitions="Auto,*" RowSpacing="6">
+                  <TextBlock Text="PENDING M-PESA CONFIRMATIONS" Classes="eyebrow" />
+                  <ScrollViewer Grid.Row="1" MaxHeight="76" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="_pending" Spacing="3" />
+                  </ScrollViewer>
+                </Grid>
+              </Border>
+              <StackPanel Grid.Row="3" Spacing="8">
+                <Border Background="#0F172A" BorderBrush="#1F2937" BorderThickness="1"
+                        CornerRadius="8" Padding="12,10">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Spacing="2">
+                      <TextBlock Text="TOTAL DUE" Classes="eyebrow" />
+                      <TextBlock Text="Amount payable" Classes="muted" />
+                    </StackPanel>
+                    <TextBlock x:Name="_cartTotal" Grid.Column="1" Text="{Binding CartTotalText}"
+                               FontSize="22" FontWeight="Bold" FontFamily="JetBrains Mono, monospace"
+                               Foreground="#F8FAFC" VerticalAlignment="Center" />
+                  </Grid>
+                </Border>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="M-Pesa confirmation" Classes="muted" VerticalAlignment="Center" />
+                  <ComboBox x:Name="_mpesaMode" Grid.Column="1" Width="140" SelectedIndex="0">
+                    <ComboBoxItem Content="Confirmed" />
+                    <ComboBoxItem Content="Pending" />
+                  </ComboBox>
+                </Grid>
+                <Button x:Name="_payCash" Classes="primary pay-cash" Content="Pay Cash"
+                        HorizontalAlignment="Stretch" />
+                <Button x:Name="_payMpesa" Classes="primary pay-mpesa" Content="Pay M-Pesa"
+                        HorizontalAlignment="Stretch" />
+              </StackPanel>
+            </Grid>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="Branch Sales History">
+        <Border Classes="surface" Padding="14">
+          <Grid RowDefinitions="Auto,*" RowSpacing="10">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="2">
+                <TextBlock Text="BRANCH SALES HISTORY" Classes="eyebrow" />
+                <TextBlock Text="Locally committed receipts, restored from the branch WAL" Classes="muted" />
+              </StackPanel>
+              <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
+                      BorderThickness="1" CornerRadius="12" Padding="10,5">
+                <TextBlock Text="{Binding SalesHistory.Count, StringFormat='{}{0} RECEIPTS'}"
+                           Classes="eyebrow" />
+              </Border>
+            </Grid>
+            <Grid Grid.Row="1">
+              <ScrollViewer IsVisible="{Binding HasSalesHistory}"
+                            VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding SalesHistory}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="records:BranchSaleRecord">
+                      <Border Background="#0F172A" BorderBrush="#1F2937"
+                              BorderThickness="0,0,0,1" Padding="10,8">
+                        <Grid ColumnDefinitions="58,150,*,90,110,120" ColumnSpacing="8">
+                          <TextBlock Text="{Binding SequenceText}" Classes="muted"
+                                     FontFamily="JetBrains Mono, monospace" />
+                          <TextBlock Grid.Column="1" Text="{Binding TimestampText}" Classes="muted" />
+                          <TextBlock Grid.Column="2" Text="{Binding ItemAndQuantityText}"
+                                     Foreground="#F8FAFC" FontWeight="SemiBold" />
+                          <TextBlock Grid.Column="3" Text="{Binding PaymentMethodText}"
+                                     Classes="muted" />
+                          <TextBlock Grid.Column="4" Text="{Binding TotalText}"
+                                     Foreground="#F8FAFC" FontWeight="Bold"
+                                     FontFamily="JetBrains Mono, monospace" />
+                          <Grid Grid.Column="5">
+                            <Border IsVisible="{Binding IsPendingSync}" Background="#78350F"
+                                    BorderBrush="#F59E0B" BorderThickness="1"
+                                    CornerRadius="12" Padding="7,4">
+                              <TextBlock Text="PENDING SYNC" FontSize="9" FontWeight="Bold"
+                                         Foreground="#FCD34D" HorizontalAlignment="Center" />
+                            </Border>
+                            <Border IsVisible="{Binding IsSynced}" Background="#064E3B"
+                                    BorderBrush="#10B981" BorderThickness="1"
+                                    CornerRadius="12" Padding="7,4">
+                              <TextBlock Text="SYNCED" FontSize="9" FontWeight="Bold"
+                                         Foreground="#6EE7B7" HorizontalAlignment="Center" />
+                            </Border>
+                          </Grid>
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+              <TextBlock Text="No local sales have been recorded yet."
+                         IsVisible="{Binding HasNoSalesHistory}"
+                         Classes="muted" HorizontalAlignment="Center"
+                         VerticalAlignment="Center" />
+            </Grid>
+          </Grid>
+        </Border>
+      </TabItem>
+
+      <TabItem Header="{Binding MemosTabHeader}">
+        <Border Classes="surface" Padding="14">
+          <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
+            <StackPanel Spacing="2">
+              <TextBlock Text="HQ MEMOS &amp; MESSAGES" Classes="eyebrow" />
+              <TextBlock Text="Read HQ updates and send offline-safe messages to Operations"
+                         Classes="muted" />
+            </StackPanel>
+            <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="10">
+              <Grid RowDefinitions="Auto,*" RowSpacing="6">
+                <TextBlock Text="HQ MEMOS" Classes="eyebrow" />
+                <Grid Grid.Row="1">
+                  <ScrollViewer IsVisible="{Binding HasMemos}"
+                                VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Memos}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="protocol:BroadcastMemo">
+                          <Border Background="#0F172A" BorderBrush="#1F2937"
+                                  BorderThickness="0,0,0,1" Padding="12,10">
+                            <Grid RowDefinitions="Auto,Auto,*" RowSpacing="5">
+                              <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="6">
+                                <Border IsVisible="{Binding IsUrgent}" Background="#7F1D1D"
+                                        BorderBrush="#EF4444" BorderThickness="1"
+                                        CornerRadius="12" Padding="8,3">
+                                  <TextBlock Text="URGENT" FontSize="9" FontWeight="Bold"
+                                             Foreground="#FCA5A5" />
+                                </Border>
+                                <Border Grid.Column="0" IsVisible="{Binding IsInfo}"
+                                        Background="#082F49" BorderBrush="#0284C7"
+                                        BorderThickness="1" CornerRadius="12" Padding="8,3">
+                                  <TextBlock Text="INFO" FontSize="9" FontWeight="Bold"
+                                             Foreground="#7DD3FC" />
+                                </Border>
+                                <Border Grid.Column="1" Background="#1E293B" BorderBrush="#334155"
+                                        BorderThickness="1" CornerRadius="12" Padding="7,3">
+                                  <TextBlock Text="{Binding TargetBranchText}" FontSize="9"
+                                             FontWeight="Bold" Foreground="#CBD5E1" />
+                                </Border>
+                                <TextBlock Grid.Column="2" Text="{Binding Sender}"
+                                           Classes="muted" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="3" Text="{Binding TimestampText}"
+                                           Classes="muted" VerticalAlignment="Center" />
+                              </Grid>
+                              <TextBlock Grid.Row="1" Text="{Binding Title}" FontSize="15"
+                                         FontWeight="Bold" Foreground="#F8FAFC" />
+                              <TextBlock Grid.Row="2" Text="{Binding Body}" Classes="muted"
+                                         TextWrapping="Wrap" />
+                            </Grid>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
+                  <TextBlock Text="No HQ memos received."
+                             IsVisible="{Binding HasNoMemos}"
+                             Classes="muted" HorizontalAlignment="Center"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </Grid>
+              <Grid Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="MESSAGES TO HQ" Classes="eyebrow" />
+                  <TextBlock Grid.Column="1" Text="{Binding BranchMessages.Count, StringFormat='{}{0} TOTAL'}"
+                             Classes="eyebrow" />
+                </Grid>
+                <Grid Grid.Row="1">
+                  <ScrollViewer IsVisible="{Binding HasBranchMessages}"
+                                VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding BranchMessages}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="protocol:BranchMessageStatus">
+                          <Border Background="#0F172A" BorderBrush="#1F2937"
+                                  BorderThickness="0,0,0,1" Padding="10,8">
+                            <Grid RowDefinitions="Auto,*" RowSpacing="5">
+                              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                <TextBlock Text="{Binding CategoryText}" Foreground="#CBD5E1"
+                                           FontSize="11" FontWeight="Bold" />
+                                <Border Grid.Column="1" IsVisible="{Binding IsDelivered}"
+                                        Background="#064E3B" CornerRadius="10" Padding="7,3">
+                                  <TextBlock Text="DELIVERED" FontSize="9"
+                                             FontWeight="Bold" Foreground="#6EE7B7" />
+                                </Border>
+                                <Border Grid.Column="1" IsVisible="{Binding IsPending}"
+                                        Background="#78350F" CornerRadius="10" Padding="7,3">
+                                  <TextBlock Text="PENDING SYNC" FontSize="9"
+                                             FontWeight="Bold" Foreground="#FCD34D" />
+                                </Border>
+                              </Grid>
+                              <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{Binding Body}" Classes="muted"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Grid.Column="1" Text="{Binding TimestampText}"
+                                           Classes="muted" Margin="8,0,0,0" />
+                              </Grid>
+                            </Grid>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </ScrollViewer>
+                  <TextBlock Text="No messages sent to HQ yet."
+                             IsVisible="{Binding HasNoBranchMessages}"
+                             Classes="muted" HorizontalAlignment="Center"
+                             VerticalAlignment="Center" />
+                </Grid>
+              </Grid>
+            </Grid>
+            <Border Grid.Row="2" Background="#0F172A" BorderBrush="#1F2937"
+                    BorderThickness="1" CornerRadius="8" Padding="10">
+              <Grid ColumnDefinitions="170,*,Auto" ColumnSpacing="8">
+                <ComboBox x:Name="_branchMessageCategory" SelectedIndex="0">
+                  <ComboBoxItem Content="Restock Request" />
+                  <ComboBoxItem Content="M-Pesa / Till Issue" />
+                  <ComboBoxItem Content="General Note" />
+                </ComboBox>
+                <TextBox x:Name="_branchMessageBody" Grid.Column="1" MinHeight="42"
+                         AcceptsReturn="True" TextWrapping="Wrap"
+                         VerticalContentAlignment="Center"
+                         Watermark="Message for HQ Operations" />
+                <Button x:Name="_sendBranchMessage" Grid.Column="2" Content="Send to HQ"
+                        Background="#0369A1" BorderBrush="#0284C7" Foreground="#F8FAFC"
+                        FontWeight="Bold" Padding="14,8" />
               </Grid>
             </Border>
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <TextBlock Text="M-Pesa confirmation" Classes="muted" VerticalAlignment="Center" />
-              <ComboBox x:Name="_mpesaMode" Grid.Column="1" Width="140" SelectedIndex="0">
-                <ComboBoxItem Content="Confirmed" />
-                <ComboBoxItem Content="Pending" />
-              </ComboBox>
-            </Grid>
-            <Button x:Name="_payCash" Classes="primary pay-cash" Content="Pay Cash"
-                    HorizontalAlignment="Stretch" />
-            <Button x:Name="_payMpesa" Classes="primary pay-mpesa" Content="Pay M-Pesa"
-                    HorizontalAlignment="Stretch" />
-          </StackPanel>
-        </Grid>
-      </Border>
-    </Grid>
+          </Grid>
+        </Border>
+      </TabItem>
+    </TabControl>
 
-    <Border Grid.Row="2" Classes="surface" Padding="12" Height="210"
+    <Border Grid.Row="3" Classes="surface" Padding="12" Height="210"
             IsVisible="{Binding IsInspectorVisible}">
       <Grid ColumnDefinitions="1.05*,2*" ColumnSpacing="12">
         <StackPanel Spacing="8">

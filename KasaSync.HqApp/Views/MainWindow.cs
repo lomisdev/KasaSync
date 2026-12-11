@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
 using Avalonia;
@@ -6,6 +8,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using KasaSync.Core.Inventory;
+using KasaSync.Core.Protocol;
 using KasaSync.HqApp.Services;
 using Ellipse = Avalonia.Controls.Shapes.Ellipse;
 
@@ -19,9 +22,16 @@ public sealed partial class MainWindow : Window
     private static readonly IBrush AmberBrush = Brush("#F59E0B");
     public static readonly StyledProperty<bool> IsTelemetryVisibleProperty =
         AvaloniaProperty.Register<MainWindow, bool>(nameof(IsTelemetryVisible), false);
+    private readonly string _dataDirectory;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    public ObservableCollection<BroadcastMemo> SentMemos { get; } = [];
+    public ObservableCollection<BranchMessage> BranchMessages { get; } = [];
     private HqServer? _server;
     private string _lastTelemetry = string.Empty;
+    private string _lastProductSelectorKey = string.Empty;
+    private string _lastStockRowsKey = string.Empty;
+    private readonly HashSet<(uint BranchId, uint MessageId)> _displayedBranchMessageIds = [];
+    private bool _branchMessageInboxLoaded;
 
     public bool IsTelemetryVisible
     {
@@ -33,8 +43,9 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = this;
-        _skuSelector.ItemsSource = ProductCatalog.Products;
-        _skuSelector.SelectedIndex = 0;
+        _dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KasaSync", "HQ");
+        _server = CreateServer();
+        RefreshProductSelectors(_server.GetSnapshot().Inventory);
         _transactions.Children.Add(Label("No committed transactions yet."));
         _telemetry.Children.Add(new TextBlock
         {
@@ -45,8 +56,13 @@ public sealed partial class MainWindow : Window
         });
         _listenerButton.Click += async (_, _) => await ToggleListenerAsync();
         _replenishButton.Click += async (_, _) => await ReplenishStockAsync();
+        _restockReserveButton.Click += async (_, _) => await RestockReserveAsync();
+        _addProductButton.Click += async (_, _) => await AddProductAsync();
+        _sendMemo.Click += async (_, _) => await SendMemoAsync();
+        _dismissBranchMessageBanner.Click += (_, _) => _branchMessageBanner.IsVisible = false;
         _timer.Tick += (_, _) => RefreshSnapshot();
         _timer.Start();
+        RefreshSnapshot();
         Closing += (_, _) =>
         {
             _timer.Stop();
@@ -57,13 +73,15 @@ public sealed partial class MainWindow : Window
 
     private async Task ToggleListenerAsync()
     {
-        if (_server is not null)
+        if (_server?.GetSnapshot().Listening == true)
         {
-            await _server.StopAsync();
-            _server.Dispose();
-            _server = null;
+            var server = _server;
+            await server.StopAsync();
+            server.Dispose();
+            _server = CreateServer();
             _listenerButton.Content = "Start Listener";
             StyleListenerButton(false);
+            RefreshSnapshot();
             return;
         }
         if (!IPAddress.TryParse(_address.Text, out var address) ||
@@ -74,23 +92,24 @@ public sealed partial class MainWindow : Window
         }
         try
         {
-            var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KasaSync", "HQ");
-            _server = new HqServer(dataDirectory);
+            _server ??= CreateServer();
             await _server.StartAsync(address, port);
             _listenerButton.Content = "Stop Listener";
             StyleListenerButton(true);
+            RefreshSnapshot();
         }
         catch (Exception exception)
         {
             AppendLog($"Listener start failed: {exception.Message}");
             _server?.Dispose();
-            _server = null;
+            _server = CreateServer();
+            RefreshSnapshot();
         }
     }
 
     private async Task ReplenishStockAsync()
     {
-        if (_server is null)
+        if (_server?.GetSnapshot().Listening != true)
         {
             AppendLog("Start the listener before allocating stock.");
             return;
@@ -105,10 +124,112 @@ public sealed partial class MainWindow : Window
         try
         {
             await _server.ReplenishAsync(product.SkuId, (uint)(_branchSelector.SelectedIndex + 1), quantity);
+            RefreshSnapshot();
         }
         catch (Exception exception)
         {
             AppendLog($"Stock allocation failed: {exception.Message}");
+        }
+    }
+
+    private async Task RestockReserveAsync()
+    {
+        if (_server is null)
+        {
+            AppendLog("HQ inventory service is not ready.");
+            return;
+        }
+        if (_reserveSkuSelector.SelectedItem is not ProductDefinition product ||
+            !int.TryParse(_reserveQuantity.Text, out var quantity) || quantity <= 0)
+        {
+            AppendLog("Choose a SKU and enter a positive reserve quantity.");
+            return;
+        }
+        try
+        {
+            await _server.RestockReserveAsync(product.SkuId, quantity);
+            RefreshSnapshot();
+        }
+        catch (Exception exception)
+        {
+            AppendLog($"HQ reserve restock failed: {exception.Message}");
+        }
+    }
+
+    private async Task AddProductAsync()
+    {
+        if (_server is null)
+        {
+            AppendLog("HQ inventory service is not ready.");
+            return;
+        }
+        var name = _newProductName.Text?.Trim() ?? string.Empty;
+        var category = _newProductCategory.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(category) ||
+            !decimal.TryParse(_newProductPrice.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out var price) ||
+            price <= 0 ||
+            !int.TryParse(_newProductBranchOne.Text, out var branchOne) || branchOne < 0 ||
+            !int.TryParse(_newProductBranchTwo.Text, out var branchTwo) || branchTwo < 0 ||
+            !int.TryParse(_newProductReserve.Text, out var reserve) || reserve < 0)
+        {
+            AppendLog("Enter a product name, category, positive KES price, and non-negative starting stock.");
+            return;
+        }
+        try
+        {
+            var priceCents = checked((long)decimal.Round(price * 100m, 0, MidpointRounding.AwayFromZero));
+            var product = await _server.AddProductAsync(name, category, priceCents, branchOne, branchTwo, reserve);
+            _newProductName.Text = string.Empty;
+            _newProductCategory.Text = string.Empty;
+            _newProductPrice.Text = string.Empty;
+            _newProductBranchOne.Text = "0";
+            _newProductBranchTwo.Text = "0";
+            _newProductReserve.Text = "0";
+            Dispatcher.UIThread.Post(RefreshSnapshot);
+            AppendLog($"Added SKU {product.SkuId} ({product.Name}); catalog snapshot pushed to connected branches.");
+        }
+        catch (Exception exception)
+        {
+            AppendLog($"Product creation failed: {exception.Message}");
+        }
+    }
+
+    private async Task SendMemoAsync()
+    {
+        if (_server is null)
+        {
+            AppendLog("HQ memo storage is not ready.");
+            return;
+        }
+        var title = _memoTitle.Text?.Trim() ?? string.Empty;
+        var body = _memoBody.Text?.Trim() ?? string.Empty;
+        if (_memoPriority.SelectedIndex is < 0 or > 1 ||
+            _memoTarget.SelectedIndex is < 0 or > 2 ||
+            string.IsNullOrWhiteSpace(title) ||
+            string.IsNullOrWhiteSpace(body))
+        {
+            AppendLog("Choose a priority and enter a memo title and message.");
+            return;
+        }
+
+        var priority = _memoPriority.SelectedIndex == 1 ? MemoPriority.Urgent : MemoPriority.Info;
+        var target = _memoTarget.SelectedIndex switch
+        {
+            1 => MemoTargetBranch.Branch1,
+            2 => MemoTargetBranch.Branch2,
+            _ => MemoTargetBranch.All
+        };
+        try
+        {
+            var memo = await _server.BroadcastMemoAsync(priority, title, body, target);
+            _memoTitle.Text = string.Empty;
+            _memoBody.Text = string.Empty;
+            RefreshSnapshot();
+            AppendLog($"BroadcastMemo #{memo.MemoId} committed to HQ memo WAL and queued for branches.");
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or InvalidOperationException)
+        {
+            AppendLog($"Memo broadcast failed: {exception.Message}");
         }
     }
 
@@ -138,9 +259,22 @@ public sealed partial class MainWindow : Window
             for (var index = 0; index < transactions.Length; index++)
                 _transactions.Children.Add(CreateLedgerRow(transactions[index], index));
         }
-        ReplaceInventory(snapshot?.Inventory);
+        RefreshStockRows(snapshot?.Inventory);
         if (snapshot is not null)
         {
+            RefreshProductSelectors(snapshot.Inventory);
+            _skuCount.Text = $"{snapshot.Inventory.Count} SKUs";
+            var memoIds = string.Join('|', snapshot.Memos.Select(memo => memo.MemoId));
+            var displayedMemoIds = string.Join('|', SentMemos.Select(memo => memo.MemoId));
+            if (memoIds != displayedMemoIds)
+            {
+                SentMemos.Clear();
+                foreach (var memo in snapshot.Memos)
+                    SentMemos.Add(memo);
+            }
+            _sentMemoScroller.IsVisible = SentMemos.Count > 0;
+            _noSentMemos.IsVisible = SentMemos.Count == 0;
+            RefreshBranchMessages(snapshot.BranchMessages);
             _mmapStatus.Text = snapshot.LastMmapFlushUtc == DateTimeOffset.MinValue
                 ? "Inventory storage · not yet flushed"
                 : $"Inventory storage · last flush {snapshot.LastMmapFlushUtc:HH:mm:ss.fff} UTC";
@@ -148,7 +282,57 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ReplaceInventory(IReadOnlyList<StockLevel>? inventory)
+    private HqServer CreateServer()
+    {
+        var server = new HqServer(_dataDirectory);
+        server.BranchMessageReceived += _ => Dispatcher.UIThread.Post(RefreshSnapshot);
+        return server;
+    }
+
+    private void RefreshBranchMessages(IReadOnlyList<BranchMessage> messages)
+    {
+        var currentKeys = messages.Select(message => (message.BranchId, message.MessageId)).ToHashSet();
+        if (!BranchMessages.Select(message => (message.BranchId, message.MessageId)).ToHashSet().SetEquals(currentKeys))
+        {
+            BranchMessages.Clear();
+            foreach (var message in messages)
+                BranchMessages.Add(message);
+        }
+        _noBranchMessages.IsVisible = BranchMessages.Count == 0;
+
+        var newMessages = messages
+            .Where(message => !_displayedBranchMessageIds.Contains((message.BranchId, message.MessageId)))
+            .ToArray();
+        foreach (var message in newMessages)
+            _displayedBranchMessageIds.Add((message.BranchId, message.MessageId));
+        if (_branchMessageInboxLoaded && newMessages.Length > 0)
+        {
+            var latest = newMessages.OrderByDescending(message => message.TimestampUtc).First();
+            _branchMessageBannerText.Text =
+                $"{latest.BranchName} · {latest.CategoryText}: {latest.Body}";
+            _branchMessageBanner.IsVisible = true;
+        }
+        _branchMessageInboxLoaded = true;
+    }
+
+    private void RefreshProductSelectors(IReadOnlyList<StockLevel>? inventory)
+    {
+        var products = inventory?.Select(level => level.Product).ToArray() ?? ProductCatalog.Products.ToArray();
+        var key = string.Join('|', products.Select(product =>
+            $"{product.SkuId}:{product.Name}:{product.Category}:{product.PriceCents}"));
+        if (key == _lastProductSelectorKey)
+            return;
+
+        var selectedStockSku = (_skuSelector.SelectedItem as ProductDefinition)?.SkuId;
+        var selectedReserveSku = (_reserveSkuSelector.SelectedItem as ProductDefinition)?.SkuId;
+        _skuSelector.ItemsSource = products;
+        _reserveSkuSelector.ItemsSource = products;
+        _skuSelector.SelectedItem = products.FirstOrDefault(product => product.SkuId == selectedStockSku) ?? products.FirstOrDefault();
+        _reserveSkuSelector.SelectedItem = products.FirstOrDefault(product => product.SkuId == selectedReserveSku) ?? products.FirstOrDefault();
+        _lastProductSelectorKey = key;
+    }
+
+    private void RefreshStockRows(IReadOnlyList<StockLevel>? inventory)
     {
         var levels = inventory ?? ProductCatalog.Products
             .Select(product => new StockLevel(
@@ -158,6 +342,11 @@ public sealed partial class MainWindow : Window
                 product.BranchThreeAllocation,
                 product.HqReserve))
             .ToArray();
+        var key = string.Join('|', levels.Select(level =>
+            $"{level.Product.SkuId}:{level.Product.Name}:{level.Product.Category}:{level.Product.PriceCents}:{level.BranchOne}:{level.BranchTwo}:{level.HqReserve}"));
+        if (key == _lastStockRowsKey)
+            return;
+        _lastStockRowsKey = key;
         _inventory.Children.Clear();
         foreach (var level in levels)
         {
@@ -265,7 +454,7 @@ public sealed partial class MainWindow : Window
     {
         var row = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("14,105,*,130,105"),
+            ColumnDefinitions = new ColumnDefinitions("14,92,*,110,90,90"),
             ColumnSpacing = 8
         };
         row.Children.Add(new Ellipse
@@ -291,6 +480,9 @@ public sealed partial class MainWindow : Window
         var ack = Badge($"ACK #{branch.LastAckedSequence}", InputBrush, Brush("#7DD3FC"));
         Grid.SetColumn(ack, 4);
         row.Children.Add(ack);
+        var memo = Badge($"MEMO #{branch.LastDeliveredMemoId}", InputBrush, Brush("#C4B5FD"));
+        Grid.SetColumn(memo, 5);
+        row.Children.Add(memo);
         return new Border
         {
             Background = InputBrush,

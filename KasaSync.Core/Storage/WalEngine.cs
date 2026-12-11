@@ -13,7 +13,6 @@ public sealed class WalEngine : IDisposable
     private const int RecordLength = EncodedRecordLength;
     private const int CrcOffset = 50;
     private readonly SafeFileHandle _handle;
-    private readonly FileStream? _windowsLockStream;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _disposed;
 
@@ -23,9 +22,7 @@ public sealed class WalEngine : IDisposable
         var directory = Path.GetDirectoryName(Path.GetFullPath(path));
         if (directory is not null)
             Directory.CreateDirectory(directory);
-        _handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.WriteThrough);
-        if (OperatingSystem.IsWindows())
-            _windowsLockStream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite, 1, FileOptions.WriteThrough);
+        _handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, FileOptions.WriteThrough);
     }
 
     public event Action<string>? Telemetry;
@@ -36,7 +33,7 @@ public sealed class WalEngine : IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var fileLock = AcquireFileLock();
+            using var fileLock = PosixFileLock.Acquire(GetFileDescriptor());
             var fileLength = RandomAccess.GetLength(_handle);
             var validLength = 0L;
             var ackedOffset = 0L;
@@ -63,7 +60,7 @@ public sealed class WalEngine : IDisposable
             {
                 RandomAccess.SetLength(_handle, validLength);
                 FlushFile();
-                Telemetry?.Invoke($"WAL recovery truncated {fileLength - validLength} trailing bytes; {FlushDescription()} completed.");
+                Telemetry?.Invoke($"WAL recovery truncated {fileLength - validLength} trailing bytes; fdatasync() completed.");
             }
 
             return new WalRecovery(records, highestSequence, highestAckedSequence, ackedOffset, validLength);
@@ -84,15 +81,15 @@ public sealed class WalEngine : IDisposable
             var descriptor = GetFileDescriptor();
             var startedAt = Stopwatch.GetTimestamp();
             long endOffset;
-            using (AcquireFileLock())
+            using (PosixFileLock.Acquire(GetFileDescriptor()))
             {
                 var offset = RandomAccess.GetLength(_handle);
                 RandomAccess.Write(_handle, bytes, offset);
-                FlushFile();
+                FlushFile(record.Event == WalEvent.RestockReserve);
                 endOffset = offset + RecordLength;
             }
-            var lockDescription = OperatingSystem.IsWindows() ? "Windows file lock" : $"flock(fd={descriptor}, LOCK_EX)";
-            Telemetry?.Invoke($"{lockDescription} -> write({bytes.Length}B) -> {FlushDescription()} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> unlock.");
+            var syncCall = record.Event == WalEvent.RestockReserve ? "fsync()" : "fdatasync()";
+            Telemetry?.Invoke($"flock(fd={descriptor}, LOCK_EX) -> write({bytes.Length}B) -> {syncCall} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> flock(fd={descriptor}, LOCK_UN).");
             return endOffset;
         }
         finally
@@ -107,9 +104,9 @@ public sealed class WalEngine : IDisposable
         _gate.Wait();
         try
         {
-            using (AcquireFileLock())
+            using (PosixFileLock.Acquire(GetFileDescriptor()))
                 FlushFile();
-            Telemetry?.Invoke($"WAL {FlushDescription()} flush completed.");
+            Telemetry?.Invoke("WAL fdatasync() flush completed.");
         }
         finally
         {
@@ -122,7 +119,6 @@ public sealed class WalEngine : IDisposable
         if (_disposed)
             return;
         _disposed = true;
-        _windowsLockStream?.Dispose();
         _handle.Dispose();
         _gate.Dispose();
     }
@@ -187,18 +183,26 @@ public sealed class WalEngine : IDisposable
 
     private static void ValidateRecord(WalRecord record)
     {
+        var branchIdValid = record.BranchId is >= 1 and <= 2 ||
+                            record.Event == WalEvent.RestockReserve && record.BranchId == 0;
         if (record.PaymentReference is null ||
-            record.BranchId is < 1 or > 3 ||
+            !branchIdValid ||
             !Enum.IsDefined(record.Event) ||
             !Enum.IsDefined(record.PaymentMode) ||
             !Enum.IsDefined(record.Status) ||
             record.PaymentReference.Length > 10)
             throw new ArgumentException("Invalid WAL record fields.", nameof(record));
 
-        if (record.Event is WalEvent.Sale or WalEvent.Confirm or WalEvent.Replenish or WalEvent.ReservedSale)
+        if (record.Event is WalEvent.Sale or WalEvent.Confirm or WalEvent.Replenish or
+            WalEvent.ReservedSale or WalEvent.RestockReserve)
         {
             if (record.Quantity <= 0 || record.SkuId == 0)
                 throw new ArgumentException("WAL transaction records require a valid SKU and positive quantity.", nameof(record));
+        }
+        else if (record.Event == WalEvent.StockSnapshot)
+        {
+            if (record.SequenceNumber != 0 || record.SkuId == 0 || record.Quantity < 0)
+                throw new ArgumentException("WAL stock snapshots require a SKU and non-negative absolute quantity.", nameof(record));
         }
         else if (record.SequenceNumber == 0 || record.Quantity != 0)
         {
@@ -211,46 +215,18 @@ public sealed class WalEngine : IDisposable
             throw new ArgumentException("Reserved sale records must represent pending M-Pesa payments.", nameof(record));
     }
 
-    private FileLock AcquireFileLock()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            var lockStream = _windowsLockStream ?? throw new InvalidOperationException("Windows WAL lock stream was not initialized.");
-            lockStream.Lock(0, 1);
-            return new FileLock(-1, lockStream);
-        }
-
-        var descriptor = GetFileDescriptor();
-        while (PosixNative.flock(descriptor, PosixNative.LockExclusive) != 0)
-        {
-            var error = Marshal.GetLastPInvokeError();
-            if (error == 4)
-                continue;
-            throw new IOException($"flock(fd={descriptor}, LOCK_EX) failed with errno {error}.");
-        }
-        return new FileLock(descriptor, null);
-    }
-
     private int GetFileDescriptor() => checked((int)_handle.DangerousGetHandle());
 
-    private void FlushFile()
+    private void FlushFile(bool fullSync = false)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            var lockStream = _windowsLockStream ?? throw new InvalidOperationException("Windows WAL lock stream was not initialized.");
-            lockStream.Flush(true);
-            return;
-        }
-
         var descriptor = checked((int)_handle.DangerousGetHandle());
-        if (PosixNative.fdatasync(descriptor) != 0)
+        var result = fullSync ? PosixNative.fsync(descriptor) : PosixNative.fdatasync(descriptor);
+        if (result != 0)
         {
             var error = Marshal.GetLastPInvokeError();
-            throw new IOException($"fdatasync(fd={descriptor}) failed with errno {error}.");
+            throw new IOException($"{(fullSync ? "fsync" : "fdatasync")}(fd={descriptor}) failed with errno {error}.");
         }
     }
-
-    private static string FlushDescription() => OperatingSystem.IsWindows() ? "Flush(true)" : "fdatasync()";
 
     private bool ReadRecord(Span<byte> destination, long offset)
     {
@@ -267,30 +243,4 @@ public sealed class WalEngine : IDisposable
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 
-    private sealed class FileLock(int descriptor, FileStream? lockStream) : IDisposable
-    {
-        private int _descriptor = descriptor;
-        private FileStream? _lockStream = lockStream;
-
-        public void Dispose()
-        {
-            if (_lockStream is not null)
-            {
-                if (!OperatingSystem.IsWindows())
-                    throw new PlatformNotSupportedException("Windows file locks can only be released on Windows.");
-                _lockStream.Unlock(0, 1);
-                _lockStream = null;
-                return;
-            }
-            if (_descriptor < 0)
-                return;
-            var descriptorToUnlock = _descriptor;
-            _descriptor = -1;
-            if (PosixNative.flock(descriptorToUnlock, PosixNative.LockUnlock) != 0)
-            {
-                var error = Marshal.GetLastPInvokeError();
-                throw new IOException($"flock(fd={descriptorToUnlock}, LOCK_UN) failed with errno {error}.");
-            }
-        }
-    }
 }

@@ -7,6 +7,7 @@ using Avalonia.Threading;
 using KasaSync.BranchApp.Services;
 using KasaSync.BranchApp.ViewModels;
 using KasaSync.Core.Inventory;
+using KasaSync.Core.Protocol;
 using KasaSync.Core.Storage;
 
 namespace KasaSync.BranchApp.Views;
@@ -20,31 +21,39 @@ public sealed partial class MainWindow : Window
     private static readonly IBrush AmberBrush = Brush("#F59E0B");
     private static readonly IBrush RoseBrush = Brush("#EF4444");
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
-    private readonly Dictionary<uint, int> _cart = [];
     private readonly List<PosixSignalRegistration> _signals = [];
+    private readonly BranchMainViewModel _viewModel = new();
     private BranchAgent? _agent;
     private string _configuredHost = string.Empty;
     private int _configuredBranch;
     private string _lastTelemetry = string.Empty;
     private string _lastInventoryKey = string.Empty;
-    private string _lastCartKey = string.Empty;
     private string _lastPendingKey = string.Empty;
 
     public MainWindow()
     {
         InitializeComponent();
-        DataContext = new BranchMainViewModel();
-        RebuildCart();
-        RebuildPending(Array.Empty<BranchSale>());
+        DataContext = _viewModel;
+        RebuildPending(Array.Empty<BranchSaleRecord>());
         _connect.Click += async (_, _) => await ToggleConnectionAsync();
+        _memoBanner.Click += (_, _) =>
+        {
+            _mainTabs.SelectedIndex = 2;
+            _viewModel.MarkMemosRead();
+        };
+        _mainTabs.SelectionChanged += (_, _) =>
+        {
+            if (_mainTabs.SelectedIndex == 2)
+                _viewModel.MarkMemosRead();
+        };
         _clearCart.Click += (_, _) =>
         {
-            _cart.Clear();
-            RebuildCart();
+            _viewModel.ClearCart();
         };
         _payCash.Click += async (_, _) => await CheckoutAsync(PaymentMode.Cash, true);
         _payMpesa.Click += async (_, _) =>
             await CheckoutAsync(PaymentMode.MpesaSimulated, _mpesaMode.SelectedIndex == 0);
+        _sendBranchMessage.Click += async (_, _) => await SendBranchMessageAsync();
         _crash.Click += (_, _) => Environment.Exit(1);
         _branch.SelectionChanged += async (_, _) =>
         {
@@ -81,12 +90,38 @@ public sealed partial class MainWindow : Window
             _agent = null;
         }
         var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KasaSync", $"Branch-{branchId}");
-        _agent = new BranchAgent((uint)branchId, host, port, dataDirectory);
-        await _agent.StartAsync();
+        var agent = new BranchAgent((uint)branchId, host, port, dataDirectory);
+        _agent = agent;
+        _viewModel.LiveStockLookup = skuId =>
+        {
+            var stock = agent.GetSnapshot().Inventory.FirstOrDefault(level => level.Product.SkuId == skuId);
+            return stock is null ? 0 : branchId == 1 ? stock.BranchOne : stock.BranchTwo;
+        };
+        agent.SaleChanged += sale => Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(_agent, agent))
+                _viewModel.UpsertSale(sale);
+        });
+        agent.MemoReceived += memo => Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(_agent, agent))
+                _viewModel.AddMemo(memo);
+        });
+        agent.BranchMessageChanged += message => Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(_agent, agent))
+                _viewModel.UpsertBranchMessage(message);
+        });
+        await agent.StartAsync();
+        _viewModel.LoadSalesHistory(agent.GetSalesHistory());
+        _viewModel.LoadMemos(agent.GetMemoHistory());
+        _viewModel.LoadBranchMessages(agent.GetBranchMessages());
+        _lastInventoryKey = string.Empty;
+        _lastPendingKey = string.Empty;
         _configuredHost = host;
         _configuredBranch = branchId;
         _connect.Content = "Disconnect";
-        RefreshBranchStock();
+        RefreshSnapshot();
     }
 
     private async Task ToggleConnectionAsync()
@@ -120,17 +155,22 @@ public sealed partial class MainWindow : Window
             AppendLog("Branch agent is not ready.");
             return;
         }
-        if (_cart.Count == 0)
+        if (_viewModel.CartItems.Count == 0)
         {
             AppendLog("Cart is empty.");
             return;
         }
+        _productGrid.IsEnabled = false;
+        _cartView.IsEnabled = false;
+        _clearCart.IsEnabled = false;
+        _payCash.IsEnabled = false;
+        _payMpesa.IsEnabled = false;
         try
         {
-            foreach (var (skuId, quantity) in _cart.ToArray())
+            foreach (var item in _viewModel.CartItems.ToArray())
             {
-                await _agent.CreateSaleAsync(skuId, quantity, mode, confirmed);
-                _cart.Remove(skuId);
+                await _agent.CreateSaleAsync(item.Product.SkuId, item.Quantity, mode, confirmed);
+                _viewModel.RemoveCartItemCommand.Execute(item);
                 RefreshSnapshot();
             }
         }
@@ -138,6 +178,46 @@ public sealed partial class MainWindow : Window
         {
             RefreshSnapshot();
             AppendLog($"Checkout failed: {exception.Message}");
+        }
+        finally
+        {
+            _productGrid.IsEnabled = true;
+            _cartView.IsEnabled = true;
+            _clearCart.IsEnabled = true;
+            _payCash.IsEnabled = true;
+            _payMpesa.IsEnabled = true;
+        }
+    }
+
+    private async Task SendBranchMessageAsync()
+    {
+        if (_agent is null)
+        {
+            AppendLog("Branch agent is not ready.");
+            return;
+        }
+        if (_branchMessageCategory.SelectedIndex is < 0 or > 2 ||
+            string.IsNullOrWhiteSpace(_branchMessageBody.Text))
+        {
+            AppendLog("Choose a message category and enter a message for HQ.");
+            return;
+        }
+        var category = _branchMessageCategory.SelectedIndex switch
+        {
+            0 => BranchMessageCategory.RestockRequest,
+            1 => BranchMessageCategory.MpesaTillIssue,
+            _ => BranchMessageCategory.GeneralNote
+        };
+        try
+        {
+            var message = await _agent.SendBranchMessageAsync(category, _branchMessageBody.Text);
+            _branchMessageBody.Text = string.Empty;
+            _viewModel.UpsertBranchMessage(message);
+            AppendLog($"Branch message #{message.MessageId} committed locally; TCP replay will deliver it when available.");
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or InvalidOperationException)
+        {
+            AppendLog($"Branch message could not be saved: {exception.Message}");
         }
     }
 
@@ -182,17 +262,16 @@ public sealed partial class MainWindow : Window
         SetTelemetry(snapshot.Telemetry);
 
         var inventoryKey = string.Join('|', snapshot.Inventory.Select(stock =>
+<<<<<<< HEAD
             $"{stock.Product.SkuId}:{stock.BranchOne}:{stock.BranchTwo}:{stock.BranchThree}:{stock.HqReserve}"));
+=======
+            $"{stock.Product.SkuId}:{stock.BranchOne}:{stock.BranchTwo}:{stock.HqReserve}"));
+        _viewModel.UpdateCartAvailability(snapshot.Inventory, (uint)(_branch.SelectedIndex + 1));
+>>>>>>> origin/main
         if (inventoryKey != _lastInventoryKey)
         {
             _lastInventoryKey = inventoryKey;
             RebuildProducts(snapshot.Inventory);
-        }
-        var cartKey = string.Join('|', _cart.OrderBy(item => item.Key).Select(item => $"{item.Key}:{item.Value}"));
-        if (cartKey != _lastCartKey)
-        {
-            _lastCartKey = cartKey;
-            RebuildCart();
         }
         var pendingKey = string.Join('|', snapshot.Sales.Where(sale => sale.Status == TransactionStatus.PendingPayment)
             .Select(sale => $"{sale.SequenceNumber}:{sale.PaymentReference}:{sale.ProductName}"));
@@ -213,12 +292,16 @@ public sealed partial class MainWindow : Window
                 product.BranchThreeAllocation,
                 product.HqReserve))
             .ToArray();
+        _viewModel.UpdateCartAvailability(inventory, (uint)(_branch.SelectedIndex + 1));
         RebuildProducts(inventory);
     }
 
     private void RebuildProducts(IReadOnlyList<StockLevel> inventory)
     {
+        _viewModel.UpdateProducts(inventory.Select(stock => stock.Product));
         _productGrid.Children.Clear();
+        _productGrid.RowDefinitions = new RowDefinitions(
+            string.Join(',', Enumerable.Repeat("Auto", Math.Max(1, (inventory.Count + 2) / 3))));
         for (var index = 0; index < inventory.Count; index++)
         {
             var stock = inventory[index];
@@ -243,7 +326,8 @@ public sealed partial class MainWindow : Window
                 Margin = new Thickness(0),
                 IsEnabled = available > 0
             };
-            button.Click += (_, _) => _cart[stock.Product.SkuId] = _cart.GetValueOrDefault(stock.Product.SkuId) + 1;
+            button.Click += (_, _) =>
+                _viewModel.AddCartItem(stock.Product, available);
             button.PointerEntered += (_, _) => button.BorderBrush = SkyBrush;
             button.PointerExited += (_, _) => button.BorderBrush = Brush("#334155");
             Grid.SetColumn(button, index % 3);
@@ -255,7 +339,7 @@ public sealed partial class MainWindow : Window
     private static Control CreateProductCardContent(StockLevel stock, int available)
     {
         var content = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 4 };
-        var productType = Badge(Category(stock.Product.SkuId), Brush("#0F172A"), Brush("#94A3B8"));
+        var productType = Badge(stock.Product.Category, Brush("#0F172A"), Brush("#94A3B8"));
         content.Children.Add(productType);
 
         var name = new TextBlock
@@ -288,51 +372,7 @@ public sealed partial class MainWindow : Window
         return content;
     }
 
-    private void RebuildCart()
-    {
-        _cartView.Children.Clear();
-        long total = 0;
-        foreach (var (skuId, quantity) in _cart.OrderBy(item => item.Key))
-        {
-            var product = ProductCatalog.Get(skuId);
-            var lineTotal = product.PriceCents * quantity;
-            total += lineTotal;
-            var row = new Grid
-            {
-                ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
-                ColumnSpacing = 10
-            };
-            var name = Label(product.Name);
-            name.Foreground = Brush("#F8FAFC");
-            row.Children.Add(name);
-            var count = Label($"× {quantity}");
-            Grid.SetColumn(count, 1);
-            row.Children.Add(count);
-            var amount = Label(FormatKes(lineTotal));
-            amount.Foreground = Brush("#F8FAFC");
-            amount.HorizontalAlignment = HorizontalAlignment.Right;
-            Grid.SetColumn(amount, 2);
-            row.Children.Add(amount);
-            _cartView.Children.Add(new Border
-            {
-                BorderBrush = Brush("#1F2937"),
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(0, 8),
-                Child = row
-            });
-        }
-        if (_cart.Count == 0)
-            _cartView.Children.Add(new TextBlock
-            {
-                Text = "No items yet. Select products to start a ticket.",
-                Foreground = Brush("#64748B"),
-                FontSize = 12,
-                Margin = new Thickness(0, 4)
-            });
-        _cartTotal.Text = FormatKes(total);
-    }
-
-    private void RebuildPending(IReadOnlyList<BranchSale> sales)
+    private void RebuildPending(IReadOnlyList<BranchSaleRecord> sales)
     {
         _pending.Children.Clear();
         var pendingSales = sales.Where(sale => sale.Status == TransactionStatus.PendingPayment).ToArray();
@@ -433,17 +473,6 @@ public sealed partial class MainWindow : Window
         row.Children.Add(detail);
         return row;
     }
-
-    private static string Category(uint skuId) => skuId switch
-    {
-        1 => "GRAINS & CEREALS",
-        2 => "COOKING OIL",
-        3 => "DAIRY",
-        4 => "TEA",
-        5 => "SUGAR",
-        6 => "HOUSEHOLD",
-        _ => "GROCERY"
-    };
 
     private static TextBlock Label(string text) => new()
     {
