@@ -1,0 +1,211 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:KasaSync.HqApp.Views"
+        xmlns:inventory="using:KasaSync.Core.Inventory"
+        x:Class="KasaSync.HqApp.Views.MainWindow"
+        x:DataType="views:MainWindow"
+        Title="KasaSync HQ"
+        Width="1280"
+        Height="800"
+        MinWidth="1000"
+        MinHeight="650"
+        Background="#0B1120">
+  <Window.Styles>
+    <Style Selector="Border.surface">
+      <Setter Property="Background" Value="#111827" />
+      <Setter Property="BorderBrush" Value="#1F2937" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+    </Style>
+    <Style Selector="TextBlock.eyebrow">
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="Foreground" Value="#94A3B8" />
+    </Style>
+    <Style Selector="TextBlock.muted">
+      <Setter Property="Foreground" Value="#94A3B8" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="Button.primary">
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="Padding" Value="14,9" />
+    </Style>
+    <Style Selector="Button.allocate">
+      <Setter Property="Background" Value="#0369A1" />
+      <Setter Property="BorderBrush" Value="#0284C7" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12" Margin="16">
+    <Border Grid.Row="0" Classes="surface" Padding="14,10">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="18">
+        <StackPanel Spacing="2" VerticalAlignment="Center">
+          <TextBlock Text="KasaSync HQ" FontSize="20" FontWeight="Bold" Foreground="#F8FAFC" />
+          <TextBlock Text="RETAIL OPERATIONS CENTRE" Classes="eyebrow" />
+        </StackPanel>
+        <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,12,6" VerticalAlignment="Center">
+            <TextBlock Text="BIND IP" Classes="eyebrow" VerticalAlignment="Center" />
+            <TextBox x:Name="_address" Text="0.0.0.0" Width="145" />
+            <TextBlock Text=":" Classes="muted" VerticalAlignment="Center" />
+            <TextBox x:Name="_port" Text="9050" Width="76" />
+          </StackPanel>
+          <Button x:Name="_listenerButton" Content="Start Listener" Margin="0,0,12,6" />
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,12,6" VerticalAlignment="Center">
+            <TextBlock Text="CONNECTED BRANCHES" Classes="eyebrow" />
+            <Border Background="#052E2B" BorderBrush="#10B981" BorderThickness="1"
+                    CornerRadius="14" Padding="10,6">
+              <TextBlock x:Name="_branchCount" Text="0 connected" FontSize="11"
+                         FontWeight="Bold" Foreground="#6EE7B7" />
+            </Border>
+          </StackPanel>
+          <Border x:Name="_revenuePill" Background="#064E3B" BorderBrush="#065F46"
+                  BorderThickness="1" CornerRadius="8" Padding="10,6"
+                  Margin="0,0,12,6">
+            <StackPanel Spacing="1">
+              <TextBlock Text="TOTAL REVENUE (KES)" Classes="eyebrow" Foreground="#A7F3D0" />
+              <TextBlock x:Name="_revenue" Text="KES 0.00" FontSize="16" FontWeight="Bold"
+                         FontFamily="JetBrains Mono, monospace" Foreground="#6EE7B7" />
+            </StackPanel>
+          </Border>
+          <ToggleButton Content="Syscall Telemetry"
+                        IsChecked="{Binding IsTelemetryVisible, Mode=TwoWay}"
+                        VerticalAlignment="Center" Margin="0,0,0,6" />
+        </WrapPanel>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="1" ColumnDefinitions="1.2*,1*" ColumnSpacing="12">
+      <Grid Grid.Column="0" RowDefinitions="125,*" RowSpacing="12">
+        <Border Grid.Row="0" Classes="surface" Padding="12">
+          <Grid RowDefinitions="Auto,Auto,*" RowSpacing="5">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="CONNECTED BRANCHES" Classes="eyebrow" />
+              <TextBlock Grid.Column="1" Text="LIVE SOCKETS" Classes="eyebrow"
+                         Foreground="#10B981" />
+            </Grid>
+            <Grid Grid.Row="1" ColumnDefinitions="14,105,*,130,105" ColumnSpacing="8">
+              <TextBlock Grid.Column="1" Text="BRANCH" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="2" Text="REMOTE IP:PORT" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="3" Text="HEARTBEAT" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="4" Text="ACK SEQUENCE" Classes="eyebrow" FontSize="9" />
+            </Grid>
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Auto">
+              <StackPanel x:Name="_connections" Spacing="4" />
+            </ScrollViewer>
+          </Grid>
+        </Border>
+
+        <Border Grid.Row="1" Classes="surface" Padding="14">
+          <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+            <Grid ColumnDefinitions="*,Auto">
+              <StackPanel Spacing="2">
+                <TextBlock Text="LIVE TRANSACTION LEDGER" Classes="eyebrow" />
+                <TextBlock Text="Committed sales and idempotent acknowledgements" Classes="muted" />
+              </StackPanel>
+              <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
+                      BorderThickness="1" CornerRadius="12" Padding="10,5"
+                      VerticalAlignment="Center">
+                <TextBlock Text="LATEST 40" Classes="eyebrow" />
+              </Border>
+            </Grid>
+            <Border Grid.Row="1" Background="#0F172A" CornerRadius="6" Padding="8,7">
+              <Grid ColumnDefinitions="112,76,70,*,112" ColumnSpacing="8">
+                <TextBlock Text="STATUS" Classes="eyebrow" FontSize="9" />
+                <TextBlock Grid.Column="1" Text="BRANCH" Classes="eyebrow" FontSize="9" />
+                <TextBlock Grid.Column="2" Text="SEQ" Classes="eyebrow" FontSize="9" />
+                <TextBlock Grid.Column="3" Text="ITEM &amp; QTY" Classes="eyebrow" FontSize="9" />
+                <TextBlock Grid.Column="4" Text="AMOUNT (KES)" Classes="eyebrow" FontSize="9" />
+              </Grid>
+            </Border>
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Auto">
+              <StackPanel x:Name="_transactions" Spacing="2" />
+            </ScrollViewer>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <Border Grid.Column="1" Classes="surface" Padding="14">
+        <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="8">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock Text="MULTI-BRANCH STOCK ALLOCATION" Classes="eyebrow" />
+              <TextBlock x:Name="_mmapStatus" Text="Memory-mapped inventory · not yet flushed"
+                         Classes="muted" />
+            </StackPanel>
+            <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
+                    BorderThickness="1" CornerRadius="12" Padding="10,5"
+                    VerticalAlignment="Center">
+              <TextBlock Text="6 SKUs" Classes="eyebrow" />
+            </Border>
+          </Grid>
+          <Border Grid.Row="1" Background="#0F172A" CornerRadius="6" Padding="10,7">
+            <Grid ColumnDefinitions="*,76,76,80" ColumnSpacing="6">
+              <TextBlock Text="PRODUCT / SKU" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="1" Text="BRANCH 1" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="2" Text="BRANCH 2" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="3" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" />
+            </Grid>
+          </Border>
+          <StackPanel Grid.Row="2" x:Name="_inventory" Spacing="2" />
+          <Border Grid.Row="3" Background="#0F172A" BorderBrush="#1F2937"
+                  BorderThickness="1" CornerRadius="8" Padding="10">
+            <StackPanel Spacing="6">
+              <TextBlock Text="STOCK REPLENISHMENT" Classes="eyebrow" />
+              <WrapPanel Orientation="Horizontal">
+                <StackPanel Spacing="3" Margin="0,0,8,4">
+                  <TextBlock Text="SKU" Classes="eyebrow" />
+                  <ComboBox x:Name="_skuSelector" Width="190">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="inventory:ProductDefinition">
+                        <TextBlock Text="{Binding Name}" FontSize="11" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                </StackPanel>
+                <StackPanel Spacing="3" Margin="0,0,8,4">
+                  <TextBlock Text="BRANCH" Classes="eyebrow" />
+                  <ComboBox x:Name="_branchSelector" Width="118" SelectedIndex="0">
+                    <ComboBoxItem Content="Branch 1" />
+                    <ComboBoxItem Content="Branch 2" />
+                  </ComboBox>
+                </StackPanel>
+                <StackPanel Spacing="3" Margin="0,0,8,4">
+                  <TextBlock Text="QUANTITY" Classes="eyebrow" />
+                  <TextBox x:Name="_quantity" Text="10" Width="78" />
+                </StackPanel>
+                <Button x:Name="_replenishButton" Grid.Column="3" Classes="primary allocate"
+                        Content="Allocate Stock" VerticalAlignment="Bottom"
+                        Margin="0,0,0,4" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <Border Grid.Row="2" Classes="surface" Padding="12" Height="140"
+            IsVisible="{Binding IsTelemetryVisible}">
+      <Grid RowDefinitions="Auto,*" RowSpacing="6">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="SYSCALL / SOCKET TELEMETRY" Classes="eyebrow" />
+            <TextBlock Text="epoll · TCP · WAL · mmap(MS_SYNC)" Classes="muted" />
+          </StackPanel>
+          <TextBlock Grid.Column="1" Text="LIVE EVENT STREAM" Classes="eyebrow"
+                     Foreground="#38BDF8" />
+        </Grid>
+        <Border Grid.Row="1" Background="#0F172A" BorderBrush="#1F2937"
+                BorderThickness="1" CornerRadius="8" Padding="8">
+          <ScrollViewer VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Auto">
+            <StackPanel x:Name="_telemetry" Spacing="2" />
+          </ScrollViewer>
+        </Border>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

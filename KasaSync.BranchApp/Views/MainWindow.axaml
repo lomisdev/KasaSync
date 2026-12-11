@@ -1,0 +1,230 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:viewModels="using:KasaSync.BranchApp.ViewModels"
+        x:Class="KasaSync.BranchApp.Views.MainWindow"
+        x:DataType="viewModels:BranchMainViewModel"
+        Title="KasaSync POS"
+        Width="1280"
+        Height="800"
+        MinWidth="1000"
+        MinHeight="650"
+        Background="#0B1120">
+  <Window.Styles>
+    <Style Selector="Border.surface">
+      <Setter Property="Background" Value="#111827" />
+      <Setter Property="BorderBrush" Value="#1F2937" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+    </Style>
+    <Style Selector="TextBlock.eyebrow">
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="Foreground" Value="#94A3B8" />
+    </Style>
+    <Style Selector="TextBlock.muted">
+      <Setter Property="Foreground" Value="#94A3B8" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="Button.primary">
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="Padding" Value="14,10" />
+    </Style>
+    <Style Selector="Button.pay-cash">
+      <Setter Property="Background" Value="#059669" />
+      <Setter Property="BorderBrush" Value="#10B981" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.pay-mpesa">
+      <Setter Property="Background" Value="#0284C7" />
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.danger">
+      <Setter Property="Background" Value="#7F1D1D" />
+      <Setter Property="BorderBrush" Value="#991B1B" />
+      <Setter Property="Foreground" Value="#FCA5A5" />
+    </Style>
+    <Style Selector="Border.metric">
+      <Setter Property="Background" Value="#0F172A" />
+      <Setter Property="BorderBrush" Value="#1F2937" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,8" />
+    </Style>
+  </Window.Styles>
+
+  <Grid RowSpacing="12" Margin="16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <Border Grid.Row="0" Classes="surface" Padding="14,10">
+      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="18">
+        <StackPanel Spacing="2" VerticalAlignment="Center">
+          <TextBlock Text="KasaSync POS" FontSize="20" FontWeight="Bold" Foreground="#F8FAFC" />
+          <TextBlock Text="RETAIL POINT OF SALE" Classes="eyebrow" />
+        </StackPanel>
+        <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,12,6" VerticalAlignment="Center">
+            <TextBlock Text="BRANCH" Classes="eyebrow" VerticalAlignment="Center" />
+            <ComboBox x:Name="_branch" Width="128" SelectedIndex="0">
+              <ComboBoxItem Content="Branch 1" />
+              <ComboBoxItem Content="Branch 2" />
+            </ComboBox>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,12,6" VerticalAlignment="Center">
+            <TextBlock Text="HQ IP:PORT" Classes="eyebrow" VerticalAlignment="Center" />
+            <TextBox x:Name="_hqHost" Text="127.0.0.1" Width="150" />
+            <TextBlock Text=":" Classes="muted" VerticalAlignment="Center" />
+            <TextBox x:Name="_hqPort" Text="9050" Width="76" />
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,12,6" VerticalAlignment="Center">
+            <Button x:Name="_connect" Content="Connect to HQ" />
+            <Border x:Name="_statePill" Background="#450A0A" BorderBrush="#EF4444"
+                    BorderThickness="1" CornerRadius="14" Padding="12,6">
+              <TextBlock x:Name="_state" Text="OFFLINE" FontSize="11" FontWeight="Bold"
+                         Foreground="#FCA5A5" VerticalAlignment="Center" />
+            </Border>
+          </StackPanel>
+          <ToggleButton Content="Kernel Inspector"
+                        IsChecked="{Binding IsInspectorVisible, Mode=TwoWay}"
+                        VerticalAlignment="Center" Margin="0,0,0,6" />
+        </WrapPanel>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="1" ColumnDefinitions="1.6*,1*" ColumnSpacing="12">
+      <Border Grid.Column="0" Classes="surface" Padding="14">
+        <Grid RowDefinitions="Auto,*" RowSpacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock Text="PRODUCT CATALOG" Classes="eyebrow" />
+              <TextBlock Text="Select an item to add it to the order" Classes="muted" />
+            </StackPanel>
+            <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
+                    BorderThickness="1" CornerRadius="12" Padding="10,5"
+                    VerticalAlignment="Center">
+              <TextBlock Text="6 ACTIVE SKUs" Classes="eyebrow" />
+            </Border>
+          </Grid>
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled">
+            <Grid x:Name="_productGrid" ColumnDefinitions="*,*,*"
+                  RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10" />
+          </ScrollViewer>
+        </Grid>
+      </Border>
+
+      <Border Grid.Column="1" Classes="surface" Padding="14">
+        <Grid RowDefinitions="Auto,*,Auto,Auto" RowSpacing="10">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="2">
+              <TextBlock Text="CURRENT ORDER TICKET" Classes="eyebrow" />
+              <TextBlock Text="Branch sale receipt" Classes="muted" />
+            </StackPanel>
+            <Button x:Name="_clearCart" Grid.Column="1" Content="Clear" Padding="12,7" />
+          </Grid>
+          <Border Grid.Row="1" Background="#0F172A" BorderBrush="#1F2937"
+                  BorderThickness="1" CornerRadius="8" Padding="12">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="_cartView" Spacing="2" />
+            </ScrollViewer>
+          </Border>
+          <Border x:Name="_pendingPanel" Grid.Row="2" IsVisible="False"
+                  Background="#0F172A" BorderBrush="#1F2937" BorderThickness="1"
+                  CornerRadius="8" Padding="10">
+            <Grid RowDefinitions="Auto,*" RowSpacing="6">
+              <TextBlock Text="PENDING M-PESA CONFIRMATIONS" Classes="eyebrow" />
+              <ScrollViewer Grid.Row="1" MaxHeight="76" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="_pending" Spacing="3" />
+              </ScrollViewer>
+            </Grid>
+          </Border>
+          <StackPanel Grid.Row="3" Spacing="8">
+            <Border Background="#0F172A" BorderBrush="#1F2937" BorderThickness="1"
+                    CornerRadius="8" Padding="12,10">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="TOTAL DUE" Classes="eyebrow" />
+                  <TextBlock Text="Amount payable" Classes="muted" />
+                </StackPanel>
+                <TextBlock x:Name="_cartTotal" Grid.Column="1" Text="KES 0.00"
+                           FontSize="22" FontWeight="Bold" FontFamily="JetBrains Mono, monospace"
+                           Foreground="#F8FAFC" VerticalAlignment="Center" />
+              </Grid>
+            </Border>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBlock Text="M-Pesa confirmation" Classes="muted" VerticalAlignment="Center" />
+              <ComboBox x:Name="_mpesaMode" Grid.Column="1" Width="140" SelectedIndex="0">
+                <ComboBoxItem Content="Confirmed" />
+                <ComboBoxItem Content="Pending" />
+              </ComboBox>
+            </Grid>
+            <Button x:Name="_payCash" Classes="primary pay-cash" Content="Pay Cash"
+                    HorizontalAlignment="Stretch" />
+            <Button x:Name="_payMpesa" Classes="primary pay-mpesa" Content="Pay M-Pesa"
+                    HorizontalAlignment="Stretch" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <Border Grid.Row="2" Classes="surface" Padding="12" Height="210"
+            IsVisible="{Binding IsInspectorVisible}">
+      <Grid ColumnDefinitions="1.05*,2*" ColumnSpacing="12">
+        <StackPanel Spacing="8">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="WAL / SYNC KPIs" Classes="eyebrow" VerticalAlignment="Center" />
+            <Button x:Name="_crash" Grid.Column="1" Classes="danger"
+                    Content="Simulate Crash" Padding="10,6" />
+          </Grid>
+          <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto"
+                ColumnSpacing="6" RowSpacing="6">
+            <Border Classes="metric">
+              <StackPanel Spacing="2">
+                <TextBlock Text="LOCAL WAL" Classes="eyebrow" />
+                <TextBlock x:Name="_recordCount" Text="0" FontSize="17" FontWeight="Bold"
+                           FontFamily="JetBrains Mono, monospace" Foreground="#F8FAFC" />
+              </StackPanel>
+            </Border>
+            <Border Grid.Column="1" Classes="metric">
+              <StackPanel Spacing="2">
+                <TextBlock Text="SYNCED SEQ" Classes="eyebrow" />
+                <TextBlock x:Name="_synced" Text="0" FontSize="17" FontWeight="Bold"
+                           FontFamily="JetBrains Mono, monospace" Foreground="#F8FAFC" />
+              </StackPanel>
+            </Border>
+            <Border Grid.Row="1" Classes="metric">
+              <StackPanel Spacing="2">
+                <TextBlock Text="PENDING QUEUE" Classes="eyebrow" />
+                <TextBlock x:Name="_queue" Text="0" FontSize="17" FontWeight="Bold"
+                           FontFamily="JetBrains Mono, monospace" Foreground="#F8FAFC" />
+              </StackPanel>
+            </Border>
+            <Border Grid.Row="1" Grid.Column="1" Classes="metric">
+              <StackPanel Spacing="2">
+                <TextBlock Text="BRANCH REVENUE" Classes="eyebrow" />
+                <TextBlock x:Name="_revenue" Text="KES 0.00" FontSize="15" FontWeight="Bold"
+                           FontFamily="JetBrains Mono, monospace" Foreground="#F8FAFC" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </StackPanel>
+
+        <Grid Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="5">
+          <TextBlock Text="LIVE POSIX SYSCALL &amp; SOCKET TELEMETRY" Classes="eyebrow" />
+          <Border Grid.Row="1" Background="#0F172A" BorderBrush="#1F2937"
+                  BorderThickness="1" CornerRadius="8" Padding="8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Auto">
+              <StackPanel x:Name="_telemetry" Spacing="2" />
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

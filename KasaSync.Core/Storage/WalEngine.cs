@@ -1,0 +1,263 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using KasaSync.Core.Properties;
+using KasaSync.Core.Protocol;
+
+namespace KasaSync.Core.Storage;
+
+public sealed class WalEngine : IDisposable
+{
+    public const int EncodedRecordLength = 54;
+    private const int RecordLength = EncodedRecordLength;
+    private const int CrcOffset = 50;
+    private readonly SafeFileHandle _handle;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private bool _disposed;
+
+    public WalEngine(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (directory is not null)
+            Directory.CreateDirectory(directory);
+        _handle = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, FileOptions.WriteThrough);
+    }
+
+    public event Action<string>? Telemetry;
+
+    public async Task<WalRecovery> RecoverAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var fileLock = AcquireFileLock();
+            var fileLength = RandomAccess.GetLength(_handle);
+            var validLength = 0L;
+            var ackedOffset = 0L;
+            var highestSequence = 0U;
+            var highestAckedSequence = 0U;
+            var records = new List<WalRecord>();
+            var bytes = new byte[RecordLength];
+            while (validLength + RecordLength <= fileLength)
+            {
+                if (!ReadRecord(bytes, validLength) || !TryDecode(bytes, out var record))
+                    break;
+
+                records.Add(record);
+                highestSequence = Math.Max(highestSequence, record.SequenceNumber);
+                if (record.Event == WalEvent.Acknowledge)
+                {
+                    highestAckedSequence = Math.Max(highestAckedSequence, record.SequenceNumber);
+                    ackedOffset = validLength + RecordLength;
+                }
+                validLength += RecordLength;
+            }
+
+            if (validLength != fileLength)
+            {
+                RandomAccess.SetLength(_handle, validLength);
+                FlushFile();
+                Telemetry?.Invoke($"WAL recovery truncated {fileLength - validLength} trailing bytes; fdatasync() completed.");
+            }
+
+            return new WalRecovery(records, highestSequence, highestAckedSequence, ackedOffset, validLength);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<long> AppendAsync(WalRecord record, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var bytes = Encode(record);
+            var descriptor = GetFileDescriptor();
+            var startedAt = Stopwatch.GetTimestamp();
+            long endOffset;
+            using (AcquireFileLock())
+            {
+                var offset = RandomAccess.GetLength(_handle);
+                RandomAccess.Write(_handle, bytes, offset);
+                FlushFile();
+                endOffset = offset + RecordLength;
+            }
+            Telemetry?.Invoke($"flock(fd={descriptor}, LOCK_EX) -> write({bytes.Length}B) -> fdatasync() {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms -> flock(fd={descriptor}, LOCK_UN).");
+            return endOffset;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public void Flush()
+    {
+        ThrowIfDisposed();
+        _gate.Wait();
+        try
+        {
+            using (AcquireFileLock())
+                FlushFile();
+            Telemetry?.Invoke("WAL fdatasync() flush completed.");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        _handle.Dispose();
+        _gate.Dispose();
+    }
+
+    private static byte[] Encode(WalRecord record)
+    {
+        ValidateRecord(record);
+        var bytes = new byte[RecordLength];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(0, 4), RecordLength);
+        bytes[4] = (byte)record.Event;
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(5, 4), record.BranchId);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(9, 4), record.SequenceNumber);
+        BinaryPrimitives.WriteInt64BigEndian(bytes.AsSpan(13, 8), record.TimestampUnixMilliseconds);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(21, 4), record.SkuId);
+        BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(25, 4), record.Quantity);
+        BinaryPrimitives.WriteInt64BigEndian(bytes.AsSpan(29, 8), record.UnitPriceCents);
+        bytes[37] = (byte)record.PaymentMode;
+        bytes[38] = (byte)record.Status;
+        var reference = System.Text.Encoding.ASCII.GetBytes(record.PaymentReference ?? string.Empty);
+        if (reference.Length > 10)
+            throw new ArgumentOutOfRangeException(nameof(record), "Payment reference must be at most 10 ASCII bytes.");
+        bytes[39] = (byte)reference.Length;
+        reference.CopyTo(bytes, 40);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(CrcOffset, 4), Crc32.Compute(bytes.AsSpan(0, CrcOffset)));
+        return bytes;
+    }
+
+    private static bool TryDecode(ReadOnlySpan<byte> bytes, out WalRecord record)
+    {
+        record = default!;
+        if (bytes.Length != RecordLength ||
+            BinaryPrimitives.ReadUInt32BigEndian(bytes[..4]) != RecordLength ||
+            BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(CrcOffset, 4)) != Crc32.Compute(bytes[..CrcOffset]) ||
+            !Enum.IsDefined((WalEvent)bytes[4]))
+            return false;
+
+        var referenceLength = bytes[39];
+        if (referenceLength > 10)
+            return false;
+        record = new WalRecord(
+            (WalEvent)bytes[4],
+            BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(5, 4)),
+            BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(9, 4)),
+            BinaryPrimitives.ReadInt64BigEndian(bytes.Slice(13, 8)),
+            BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(21, 4)),
+            BinaryPrimitives.ReadInt32BigEndian(bytes.Slice(25, 4)),
+            BinaryPrimitives.ReadInt64BigEndian(bytes.Slice(29, 8)),
+            (PaymentMode)bytes[37],
+            (TransactionStatus)bytes[38],
+            System.Text.Encoding.ASCII.GetString(bytes.Slice(40, referenceLength)));
+        try
+        {
+            ValidateRecord(record);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            record = default!;
+            return false;
+        }
+    }
+
+    private static void ValidateRecord(WalRecord record)
+    {
+        if (record.PaymentReference is null ||
+            record.BranchId is < 1 or > 2 ||
+            !Enum.IsDefined(record.Event) ||
+            !Enum.IsDefined(record.PaymentMode) ||
+            !Enum.IsDefined(record.Status) ||
+            record.PaymentReference.Length > 10)
+            throw new ArgumentException("Invalid WAL record fields.", nameof(record));
+
+        if (record.Event is WalEvent.Sale or WalEvent.Confirm or WalEvent.Replenish)
+        {
+            if (record.Quantity <= 0 || record.SkuId == 0)
+                throw new ArgumentException("WAL transaction records require a valid SKU and positive quantity.", nameof(record));
+        }
+        else if (record.SequenceNumber == 0 || record.Quantity != 0)
+        {
+            throw new ArgumentException("WAL acknowledgement records require a sequence and no quantity.", nameof(record));
+        }
+        if ((record.Event is WalEvent.Sale or WalEvent.Confirm) && record.SequenceNumber == 0)
+            throw new ArgumentException("WAL sale records require a non-zero sequence number.", nameof(record));
+    }
+
+    private FileLock AcquireFileLock()
+    {
+        var descriptor = GetFileDescriptor();
+        while (PosixNative.flock(descriptor, PosixNative.LockExclusive) != 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            if (error == 4)
+                continue;
+            throw new IOException($"flock(fd={descriptor}, LOCK_EX) failed with errno {error}.");
+        }
+        return new FileLock(descriptor);
+    }
+
+    private int GetFileDescriptor() => checked((int)_handle.DangerousGetHandle());
+
+    private void FlushFile()
+    {
+        var descriptor = checked((int)_handle.DangerousGetHandle());
+        if (PosixNative.fdatasync(descriptor) != 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            throw new IOException($"fdatasync(fd={descriptor}) failed with errno {error}.");
+        }
+    }
+
+    private bool ReadRecord(Span<byte> destination, long offset)
+    {
+        var bytesRead = 0;
+        while (bytesRead < destination.Length)
+        {
+            var read = RandomAccess.Read(_handle, destination[bytesRead..], offset + bytesRead);
+            if (read == 0)
+                return false;
+            bytesRead += read;
+        }
+        return true;
+    }
+
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    private sealed class FileLock(int descriptor) : IDisposable
+    {
+        private int _descriptor = descriptor;
+
+        public void Dispose()
+        {
+            if (_descriptor < 0)
+                return;
+            var descriptorToUnlock = _descriptor;
+            _descriptor = -1;
+            if (PosixNative.flock(descriptorToUnlock, PosixNative.LockUnlock) != 0)
+            {
+                var error = Marshal.GetLastPInvokeError();
+                throw new IOException($"flock(fd={descriptorToUnlock}, LOCK_UN) failed with errno {error}.");
+            }
+        }
+    }
+}
