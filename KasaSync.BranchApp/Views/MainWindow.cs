@@ -46,7 +46,12 @@ public sealed partial class MainWindow : Window
         _payMpesa.Click += async (_, _) =>
             await CheckoutAsync(PaymentMode.MpesaSimulated, _mpesaMode.SelectedIndex == 0);
         _crash.Click += (_, _) => Environment.Exit(1);
-        _branch.SelectionChanged += (_, _) => RefreshBranchStock();
+        _branch.SelectionChanged += async (_, _) =>
+        {
+            RefreshBranchStock();
+            if (_agent is not null)
+                await ConfigureAgentAsync();
+        };
         _timer.Tick += (_, _) => RefreshSnapshot();
         _timer.Start();
         Opened += async (_, _) => await ConfigureAgentAsync();
@@ -177,7 +182,7 @@ public sealed partial class MainWindow : Window
         SetTelemetry(snapshot.Telemetry);
 
         var inventoryKey = string.Join('|', snapshot.Inventory.Select(stock =>
-            $"{stock.Product.SkuId}:{stock.BranchOne}:{stock.BranchTwo}:{stock.HqReserve}"));
+            $"{stock.Product.SkuId}:{stock.BranchOne}:{stock.BranchTwo}:{stock.BranchThree}:{stock.HqReserve}"));
         if (inventoryKey != _lastInventoryKey)
         {
             _lastInventoryKey = inventoryKey;
@@ -205,6 +210,7 @@ public sealed partial class MainWindow : Window
                 product,
                 product.BranchOneAllocation,
                 product.BranchTwoAllocation,
+                product.BranchThreeAllocation,
                 product.HqReserve))
             .ToArray();
         RebuildProducts(inventory);
@@ -216,7 +222,13 @@ public sealed partial class MainWindow : Window
         for (var index = 0; index < inventory.Count; index++)
         {
             var stock = inventory[index];
-            var available = _branch.SelectedIndex == 0 ? stock.BranchOne : stock.BranchTwo;
+            var available = _branch.SelectedIndex switch
+            {
+                0 => stock.BranchOne,
+                1 => stock.BranchTwo,
+                2 => stock.BranchThree,
+                _ => 0
+            };
             var button = new Button
             {
                 Content = CreateProductCardContent(stock, available),
@@ -228,7 +240,8 @@ public sealed partial class MainWindow : Window
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(12),
-                Margin = new Thickness(0)
+                Margin = new Thickness(0),
+                IsEnabled = available > 0
             };
             button.Click += (_, _) => _cart[stock.Product.SkuId] = _cart.GetValueOrDefault(stock.Product.SkuId) + 1;
             button.PointerEntered += (_, _) => button.BorderBrush = SkyBrush;
@@ -354,6 +367,8 @@ public sealed partial class MainWindow : Window
 
     private void RegisterSignals()
     {
+        if (OperatingSystem.IsWindows())
+            return;
         _signals.Add(PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
         {
             context.Cancel = true;

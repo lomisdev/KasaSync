@@ -96,7 +96,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (_skuSelector.SelectedItem is not ProductDefinition product ||
-            _branchSelector.SelectedIndex is < 0 or > 1 ||
+            _branchSelector.SelectedIndex is < 0 or > 2 ||
             !int.TryParse(_quantity.Text, out var quantity) || quantity <= 0)
         {
             AppendLog("Choose a SKU and branch, then enter a positive quantity.");
@@ -142,8 +142,8 @@ public sealed partial class MainWindow : Window
         if (snapshot is not null)
         {
             _mmapStatus.Text = snapshot.LastMmapFlushUtc == DateTimeOffset.MinValue
-                ? "Memory-mapped inventory · not yet flushed"
-                : $"Memory-mapped inventory · last msync {snapshot.LastMmapFlushUtc:HH:mm:ss.fff} UTC";
+                ? "Inventory storage · not yet flushed"
+                : $"Inventory storage · last flush {snapshot.LastMmapFlushUtc:HH:mm:ss.fff} UTC";
             SetTelemetry(snapshot.Telemetry);
         }
     }
@@ -155,6 +155,7 @@ public sealed partial class MainWindow : Window
                 product,
                 product.BranchOneAllocation,
                 product.BranchTwoAllocation,
+                product.BranchThreeAllocation,
                 product.HqReserve))
             .ToArray();
         _inventory.Children.Clear();
@@ -164,6 +165,7 @@ public sealed partial class MainWindow : Window
                 $"SKU {level.Product.SkuId}  {level.Product.Name}",
                 level.BranchOne.ToString(),
                 level.BranchTwo.ToString(),
+                level.BranchThree.ToString(),
                 level.HqReserve.ToString()));
         }
     }
@@ -172,14 +174,15 @@ public sealed partial class MainWindow : Window
         string product,
         string branchOne,
         string branchTwo,
+        string branchThree,
         string reserve)
     {
         var row = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,76,76,80"),
+            ColumnDefinitions = new ColumnDefinitions("*,64,64,64,80"),
             ColumnSpacing = 6
         };
-        var values = new[] { product, branchOne, branchTwo, reserve };
+        var values = new[] { product, branchOne, branchTwo, branchThree, reserve };
         for (var index = 0; index < values.Length; index++)
         {
             Control cell = index == 0

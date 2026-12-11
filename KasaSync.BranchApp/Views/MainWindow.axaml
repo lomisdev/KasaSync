@@ -72,6 +72,7 @@
             <ComboBox x:Name="_branch" Width="128" SelectedIndex="0">
               <ComboBoxItem Content="Branch 1" />
               <ComboBoxItem Content="Branch 2" />
+              <ComboBoxItem Content="Branch 3" />
             </ComboBox>
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,12,6" VerticalAlignment="Center">
@@ -215,7 +216,7 @@
         </StackPanel>
 
         <Grid Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="5">
-          <TextBlock Text="LIVE POSIX SYSCALL &amp; SOCKET TELEMETRY" Classes="eyebrow" />
+          <TextBlock Text="LIVE STORAGE &amp; SOCKET TELEMETRY" Classes="eyebrow" />
           <Border Grid.Row="1" Background="#0F172A" BorderBrush="#1F2937"
                   BorderThickness="1" CornerRadius="8" Padding="8">
             <ScrollViewer VerticalScrollBarVisibility="Auto"

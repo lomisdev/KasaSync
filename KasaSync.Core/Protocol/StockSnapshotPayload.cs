@@ -11,7 +11,7 @@ public static class StockSnapshotPayload
 
     public static byte[] Encode(IReadOnlyList<StockLevel> inventory, uint branchId)
     {
-        if (branchId is < 1 or > 2)
+        if (branchId is < 1 or > 3)
             throw new ArgumentOutOfRangeException(nameof(branchId));
         var payload = new byte[checked(inventory.Count * EntrySize)];
         for (var index = 0; index < inventory.Count; index++)
@@ -19,8 +19,14 @@ public static class StockSnapshotPayload
             var entry = inventory[index];
             var offset = index * EntrySize;
             BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(offset, 4), entry.Product.SkuId);
-            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(offset + 4, 4),
-                branchId == 1 ? entry.BranchOne : entry.BranchTwo);
+            var branchStock = branchId switch
+            {
+                1 => entry.BranchOne,
+                2 => entry.BranchTwo,
+                3 => entry.BranchThree,
+                _ => throw new ArgumentOutOfRangeException(nameof(branchId))
+            };
+            BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(offset + 4, 4), branchStock);
         }
         return payload;
     }

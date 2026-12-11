@@ -133,7 +133,7 @@
           <Grid ColumnDefinitions="*,Auto">
             <StackPanel Spacing="2">
               <TextBlock Text="MULTI-BRANCH STOCK ALLOCATION" Classes="eyebrow" />
-              <TextBlock x:Name="_mmapStatus" Text="Memory-mapped inventory · not yet flushed"
+              <TextBlock x:Name="_mmapStatus" Text="Inventory storage · not yet flushed"
                          Classes="muted" />
             </StackPanel>
             <Border Grid.Column="1" Background="#0F172A" BorderBrush="#334155"
@@ -143,11 +143,12 @@
             </Border>
           </Grid>
           <Border Grid.Row="1" Background="#0F172A" CornerRadius="6" Padding="10,7">
-            <Grid ColumnDefinitions="*,76,76,80" ColumnSpacing="6">
+            <Grid ColumnDefinitions="*,64,64,64,80" ColumnSpacing="6">
               <TextBlock Text="PRODUCT / SKU" Classes="eyebrow" FontSize="9" />
               <TextBlock Grid.Column="1" Text="BRANCH 1" Classes="eyebrow" FontSize="9" />
               <TextBlock Grid.Column="2" Text="BRANCH 2" Classes="eyebrow" FontSize="9" />
-              <TextBlock Grid.Column="3" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="3" Text="BRANCH 3" Classes="eyebrow" FontSize="9" />
+              <TextBlock Grid.Column="4" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" />
             </Grid>
           </Border>
           <StackPanel Grid.Row="2" x:Name="_inventory" Spacing="2" />
@@ -171,6 +172,7 @@
                   <ComboBox x:Name="_branchSelector" Width="118" SelectedIndex="0">
                     <ComboBoxItem Content="Branch 1" />
                     <ComboBoxItem Content="Branch 2" />
+                    <ComboBoxItem Content="Branch 3" />
                   </ComboBox>
                 </StackPanel>
                 <StackPanel Spacing="3" Margin="0,0,8,4">
@@ -192,8 +194,8 @@
       <Grid RowDefinitions="Auto,*" RowSpacing="6">
         <Grid ColumnDefinitions="*,Auto">
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBlock Text="SYSCALL / SOCKET TELEMETRY" Classes="eyebrow" />
-            <TextBlock Text="epoll · TCP · WAL · mmap(MS_SYNC)" Classes="muted" />
+            <TextBlock Text="STORAGE / SOCKET TELEMETRY" Classes="eyebrow" />
+            <TextBlock Text="TCP · WAL · MEMORY MAP" Classes="muted" />
           </StackPanel>
           <TextBlock Grid.Column="1" Text="LIVE EVENT STREAM" Classes="eyebrow"
                      Foreground="#38BDF8" />

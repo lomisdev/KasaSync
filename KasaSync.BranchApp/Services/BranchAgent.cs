@@ -42,8 +42,8 @@ public sealed class BranchAgent : IAsyncDisposable
 
     public BranchAgent(uint branchId, string host, int port, string dataDirectory, string ipcPath = "/tmp/kasasync_branch.sock")
     {
-        if (branchId is < 1 or > 2)
-            throw new ArgumentOutOfRangeException(nameof(branchId), "Branch ID must be 1 or 2.");
+        if (branchId is < 1 or > 3)
+            throw new ArgumentOutOfRangeException(nameof(branchId), "Branch ID must be between 1 and 3.");
         if (port is < 1 or > 65535)
             throw new ArgumentOutOfRangeException(nameof(port));
         _branchId = branchId;
@@ -62,7 +62,7 @@ public sealed class BranchAgent : IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var recovery = await _wal.RecoverAsync(cancellationToken).ConfigureAwait(false);
         RebuildFromWal(recovery);
-        _ipc = new BranchIpcServer(_ipcPath, GetSnapshot, ConfirmPendingAsync, Log);
+        _ipc = new BranchIpcServer(_ipcPath, _branchId, GetSnapshot, ConfirmPendingAsync, Log);
         await _ipc.StartAsync(cancellationToken).ConfigureAwait(false);
         SetState("CONNECTING");
         _connectionTask = ConnectionLoopAsync(_stop.Token);

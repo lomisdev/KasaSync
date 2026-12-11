@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
+using Microsoft.Win32.SafeHandles;
 using KasaSync.Core.Properties;
 
 namespace KasaSync.Core.Inventory;
@@ -10,10 +11,12 @@ public sealed class InventoryEngine : IDisposable
     private const uint FileMagic = 0x4B53494E;
     private const int HeaderSize = 8;
     private const int RecordSize = 16;
+    private const int BranchThreeRecordSize = 4;
     private readonly string _path;
     private readonly object _gate = new();
     private readonly MemoryMappedFile _mapping;
     private readonly MemoryMappedViewAccessor _view;
+    private readonly SafeFileHandle _flushHandle;
     private bool _disposed;
 
     public InventoryEngine(string path)
@@ -21,7 +24,8 @@ public sealed class InventoryEngine : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var capacity = HeaderSize + (long)ProductCatalog.Products.Count * RecordSize;
+        var legacyCapacity = HeaderSize + (long)ProductCatalog.Products.Count * RecordSize;
+        var capacity = legacyCapacity + (long)ProductCatalog.Products.Count * BranchThreeRecordSize;
         using (var file = new FileStream(_path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
         {
             if (file.Length != capacity)
@@ -30,6 +34,7 @@ public sealed class InventoryEngine : IDisposable
 
         _mapping = MemoryMappedFile.CreateFromFile(_path, FileMode.Open, null, capacity, MemoryMappedFileAccess.ReadWrite);
         _view = _mapping.CreateViewAccessor(0, capacity, MemoryMappedFileAccess.ReadWrite);
+        _flushHandle = File.OpenHandle(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
         var seedIsValid = ReadUInt32(0) == FileMagic && ReadUInt32(4) == ProductCatalog.Products.Count;
         if (seedIsValid)
         {
@@ -57,7 +62,8 @@ public sealed class InventoryEngine : IDisposable
             return ProductCatalog.Products.Select((product, index) =>
             {
                 var offset = Offset(index);
-                return new StockLevel(product, ReadInt32(offset + 4), ReadInt32(offset + 8), ReadInt32(offset + 12));
+                return new StockLevel(product, ReadInt32(offset + 4), ReadInt32(offset + 8),
+                    ReadInt32(BranchThreeOffset(index)), ReadInt32(offset + 12));
             }).ToArray();
         }
     }
@@ -67,12 +73,14 @@ public sealed class InventoryEngine : IDisposable
         ThrowIfDisposed();
         lock (_gate)
         {
-            var offset = OffsetForSku(skuId);
+            var index = IndexForSku(skuId);
+            var offset = Offset(index);
             return branchId switch
             {
                 1 => ReadInt32(offset + 4),
                 2 => ReadInt32(offset + 8),
-                _ => throw new ArgumentOutOfRangeException(nameof(branchId), "Only branch IDs 1 and 2 have configured allocations.")
+                3 => ReadInt32(BranchThreeOffset(index)),
+                _ => throw new ArgumentOutOfRangeException(nameof(branchId), "Branch ID must be between 1 and 3.")
             };
         }
     }
@@ -82,12 +90,14 @@ public sealed class InventoryEngine : IDisposable
         ThrowIfDisposed();
         lock (_gate)
         {
-            var offset = OffsetForSku(skuId);
+            var index = IndexForSku(skuId);
+            var offset = Offset(index);
             var stockOffset = branchId switch
             {
                 1 => offset + 4,
                 2 => offset + 8,
-                _ => throw new ArgumentOutOfRangeException(nameof(branchId), "Only branch IDs 1 and 2 have configured allocations.")
+                3 => BranchThreeOffset(index),
+                _ => throw new ArgumentOutOfRangeException(nameof(branchId), "Branch ID must be between 1 and 3.")
             };
             var updated = checked(ReadInt32(stockOffset) + delta);
             if (updated < 0)
@@ -105,12 +115,14 @@ public sealed class InventoryEngine : IDisposable
         ThrowIfDisposed();
         lock (_gate)
         {
-            var offset = OffsetForSku(skuId);
+            var index = IndexForSku(skuId);
+            var offset = Offset(index);
             var (branchOffset, reserveOffset) = branchId switch
             {
                 1 => (offset + 4, offset + 12),
                 2 => (offset + 8, offset + 12),
-                _ => throw new ArgumentOutOfRangeException(nameof(branchId), "Only branch IDs 1 and 2 have configured allocations.")
+                3 => (BranchThreeOffset(index), offset + 12),
+                _ => throw new ArgumentOutOfRangeException(nameof(branchId), "Branch ID must be between 1 and 3.")
             };
             var reserve = ReadInt32(reserveOffset);
             if (reserve < quantity)
@@ -136,6 +148,7 @@ public sealed class InventoryEngine : IDisposable
                 WriteInt32(offset + 4, product.BranchOneAllocation);
                 WriteInt32(offset + 8, product.BranchTwoAllocation);
                 WriteInt32(offset + 12, product.HqReserve);
+                WriteInt32(BranchThreeOffset(index), product.BranchThreeAllocation);
             }
             FlushMapping();
         }
@@ -159,6 +172,7 @@ public sealed class InventoryEngine : IDisposable
         finally
         {
             _disposed = true;
+            _flushHandle.Dispose();
             _view.Dispose();
             _mapping.Dispose();
         }
@@ -168,23 +182,31 @@ public sealed class InventoryEngine : IDisposable
     {
         var startedAt = Stopwatch.GetTimestamp();
         _view.Flush();
-        unsafe
+        if (OperatingSystem.IsWindows())
         {
-            byte* pointer = null;
-            _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-            try
+            RandomAccess.FlushToDisk(_flushHandle);
+        }
+        else
+        {
+            unsafe
             {
-                var address = pointer + _view.PointerOffset;
-                if (PosixNative.msync(address, checked((nuint)_view.Capacity), PosixNative.Sync) != 0)
-                    throw new IOException($"msync(inventory.dat) failed with errno {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}.");
-            }
-            finally
-            {
-                _view.SafeMemoryMappedViewHandle.ReleasePointer();
+                byte* pointer = null;
+                _view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+                try
+                {
+                    var address = pointer + _view.PointerOffset;
+                    if (PosixNative.msync(address, checked((nuint)_view.Capacity), PosixNative.Sync) != 0)
+                        throw new IOException($"msync(inventory.dat) failed with errno {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}.");
+                }
+                finally
+                {
+                    _view.SafeMemoryMappedViewHandle.ReleasePointer();
+                }
             }
         }
         LastFlushUtc = DateTimeOffset.UtcNow;
-        Telemetry?.Invoke($"MemoryMappedViewAccessor.Flush() + msync(MS_SYNC) {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms.");
+        var flushOperation = OperatingSystem.IsWindows() ? "FlushToDisk()" : "msync(MS_SYNC)";
+        Telemetry?.Invoke($"MemoryMappedViewAccessor.Flush() + {flushOperation} {Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F1}ms.");
     }
 
     private uint ReadUInt32(long offset)
@@ -207,7 +229,10 @@ public sealed class InventoryEngine : IDisposable
 
     private long Offset(int index) => HeaderSize + (long)index * RecordSize;
 
-    private long OffsetForSku(uint skuId)
+    private long BranchThreeOffset(int index) =>
+        HeaderSize + (long)ProductCatalog.Products.Count * RecordSize + (long)index * BranchThreeRecordSize;
+
+    private int IndexForSku(uint skuId)
     {
         var index = -1;
         for (var candidate = 0; candidate < ProductCatalog.Products.Count; candidate++)
@@ -218,7 +243,7 @@ public sealed class InventoryEngine : IDisposable
                 break;
             }
         }
-        return index >= 0 ? Offset(index) : throw new KeyNotFoundException($"Unknown SKU {skuId}.");
+        return index >= 0 ? index : throw new KeyNotFoundException($"Unknown SKU {skuId}.");
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);

@@ -167,7 +167,7 @@ public sealed class HqServer : IDisposable
                 if (frame is null)
                     break;
                 Log($"RX {frame.Type} branch={frame.BranchId} seq={frame.SequenceNumber} payload={frame.Payload.Length}B CRC32=OK.");
-                if (frame.BranchId is < 1 or > 2)
+                if (frame.BranchId is < 1 or > 3)
                     throw new InvalidDataException($"Unsupported branch ID {frame.BranchId}.");
                 branchId = frame.BranchId;
                 var prior = _connections.GetValueOrDefault(client);
