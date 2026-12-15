@@ -69,7 +69,7 @@
             <ComboBox x:Name="_branch" Width="128" SelectedIndex="0">
               <ComboBoxItem Content="Branch 1" />
               <ComboBoxItem Content="Branch 2" />
-              <ComboBoxItem Content="Branch 3" />
+              <ComboBoxItem Content="Branch 3" /> // to add a branch
             </ComboBox>
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,12,6" VerticalAlignment="Center">

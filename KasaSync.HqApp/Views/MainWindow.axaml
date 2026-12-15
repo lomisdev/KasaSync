@@ -158,13 +158,14 @@
                   <TextBlock x:Name="_skuCount" Text="6 SKUs" Classes="eyebrow" />
                 </Border>
               </Grid>
+              
               <Border Grid.Row="1" Background="#0F172A" CornerRadius="6" Padding="10,7">
                 <Grid ColumnDefinitions="*,64,64,64,80" ColumnSpacing="6">
-                  <TextBlock Text="PRODUCT / SKU" Classes="eyebrow" FontSize="9" />
+                  <TextBlock Text="PRODUCT / SKU" Classes="eyebrow" FontSize="9" /> 
                   <TextBlock Grid.Column="1" Text="BRANCH 1" Classes="eyebrow" FontSize="9" />
                   <TextBlock Grid.Column="2" Text="BRANCH 2" Classes="eyebrow" FontSize="9" />
                   <TextBlock Grid.Column="3" Text="BRANCH 3" Classes="eyebrow" FontSize="9" />
-                  <TextBlock Grid.Column="4" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" />
+                  <TextBlock Grid.Column="4" Text="HQ RESERVE" Classes="eyebrow" FontSize="9" /> 
                 </Grid>
               </Border>
               <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
