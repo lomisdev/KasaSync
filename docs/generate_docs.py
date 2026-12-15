@@ -7,10 +7,17 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 
-ROOT = Path(__file__).resolve().parent
-SCREENSHOTS = ROOT / "docs" / "screenshots"
-OUTPUT = ROOT / "KasaSync_System_Programming_Documentation.docx"
+DOCS_DIR = Path(__file__).resolve().parent
+ROOT = DOCS_DIR.parent
+SCREENSHOTS = DOCS_DIR / "screenshots"
+OUTPUT = DOCS_DIR / "KasaSync_System_Programming_Documentation.docx"
 
+
+PARTICIPANTS = [
+    "1. Daniel Muthuri Mungathia ~ CT203/119099/24",
+    "2. Stephen Mutuku Nthiwa ~ CT203/117690/24",
+    "3. Reuben Wafula ~ CT203/119096/24",
+]
 
 SCREEN_GROUPS = [
     {
@@ -212,7 +219,8 @@ def build_document():
 
     document.add_heading("Systems Programming Project Documentation — KasaSync", level=0)
     document.add_heading("Participants", level=1)
-    document.add_paragraph("1. Daniel Muthuri ~ YOUR_ACTUAL_REG_NO")
+    for participant in PARTICIPANTS:
+        document.add_paragraph(participant)
 
     document.add_heading("Architecture & System Calls Overview", level=1)
     table = document.add_table(rows=1, cols=3)
