@@ -5,3 +5,7 @@
 *.user
 *.suo
 Data/
+
+.~lock.*
+__pycache__/
+*.py[cod]
